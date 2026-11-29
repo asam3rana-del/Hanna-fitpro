@@ -4,6 +4,7 @@ import '../app_info.dart';
 import '../db/gym_repo.dart';
 import '../db/user_repository.dart';
 import '../services/app_lock.dart';
+import '../services/audit.dart';
 import '../services/biometric.dart';
 import '../services/session.dart';
 import '../theme/theme_manager.dart';
@@ -45,6 +46,10 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _loading = true;
   bool _setup = false;
   bool _busy = false;
+
+  /// Ghalat password ki koshishen: 5 ke baad 30 sec (phir har dafa dugna, 10 min tak) intezar.
+  static int _fails = 0;
+  static DateTime? _lockedUntil;
   bool _hide = true;
   bool _bioAvailable = false;
   String _loginMethod = 'password';
@@ -97,6 +102,12 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _login() async {
     if (_busy) return;
+    final until = _lockedUntil;
+    if (until != null && DateTime.now().isBefore(until)) {
+      final secs = until.difference(DateTime.now()).inSeconds + 1;
+      setState(() => _error = Loc.t('Too many wrong attempts — wait $secs seconds', 'بہت زیادہ غلط کوششیں — $secs سیکنڈ انتظار کریں'));
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -104,13 +115,21 @@ class _LoginScreenState extends State<LoginScreen> {
     final u = await UserRepository.instance.authenticate(_user.text, _pass.text);
     if (!mounted) return;
     if (u == null) {
+      _fails++;
+      if (_fails >= 5) {
+        final secs = (30 * (1 << (_fails - 5).clamp(0, 4))).clamp(30, 600);
+        _lockedUntil = DateTime.now().add(Duration(seconds: secs));
+      }
       setState(() {
         _busy = false;
         _error = Loc.t('Wrong username or password', 'یوزر نیم یا پاس ورڈ غلط ہے');
       });
       return;
     }
+    _fails = 0;
+    _lockedUntil = null;
     await Session.start(u);
+    await Audit.log('login', summary: 'password');
     if (mounted) _goHome();
   }
 
@@ -125,6 +144,7 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
     await Session.start(u);
+    await Audit.log('login', summary: 'fingerprint');
     if (mounted) _goHome();
   }
 

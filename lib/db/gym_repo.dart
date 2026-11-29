@@ -1,6 +1,8 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
+import '../services/audit.dart';
+import '../services/perm.dart';
 import '../services/session.dart';
 import '../sync/device_tag.dart';
 import '../utils/fmt.dart';
@@ -103,6 +105,8 @@ class MemberRepo {
 
   /// Member + us ki saari memberships / payments / attendance / measurements (soft delete).
   static Future<void> delete(String id) async {
+    Perm.require(Perm.canDeleteMember, 'delete member');
+    final m = await get(id);
     for (final t in ['memberships', 'payments', 'attendance', 'measurements', 'member_notes']) {
       final r = await _db.rows('SELECT id FROM $t WHERE member_id = ? AND deleted = 0', [id]);
       for (final row in r) {
@@ -110,6 +114,7 @@ class MemberRepo {
       }
     }
     await _db.softDelete('members', id);
+    await Audit.log('member_delete', entity: 'members', entityId: id, summary: m == null ? id : '${m.code} ${m.name}');
   }
 }
 
@@ -125,7 +130,14 @@ class PlanRepo {
   }
 
   static Future<String> create(Plan p) => _db.insert('plans', p.toMap());
-  static Future<void> save(Plan p) => _db.update('plans', p.id, p.toMap());
+  static Future<void> save(Plan p) async {
+    final old = await _db.byId('plans', p.id);
+    await _db.update('plans', p.id, p.toMap());
+    final oldPrice = old == null ? p.price : mDbl(old, 'price');
+    if ((oldPrice - p.price).abs() > 0.009) {
+      await Audit.log('plan_price', entity: 'plans', entityId: p.id, summary: '${p.name}: ${Fmt.money(oldPrice)} → ${Fmt.money(p.price)}', amount: p.price);
+    }
+  }
   static Future<void> delete(String id) => _db.softDelete('plans', id);
 
   /// Pehli dafa: aam Pakistani gym packages (baad mein badal sakte hain).
@@ -210,9 +222,21 @@ class MembershipRepo {
   }
 
   /// Cancel: bill (total) hisaab se nikal jata hai; payments wahi rehti hain.
-  static Future<void> cancel(String id) => _db.update('memberships', id, {'status': 'cancelled'});
+  static Future<void> cancel(String id) async {
+    Perm.require(Perm.canCancelMembership, 'cancel membership');
+    final m = await get(id);
+    await _db.update('memberships', id, {'status': 'cancelled'});
+    await Audit.log('membership_cancel', entity: 'memberships', entityId: id,
+        summary: m == null ? id : '${m.planName} ${m.startDate}→${m.endDate}', amount: m?.total ?? 0);
+  }
 
-  static Future<void> delete(String id) => _db.softDelete('memberships', id);
+  static Future<void> delete(String id) async {
+    Perm.require(Perm.canCancelMembership, 'delete membership');
+    final m = await get(id);
+    await _db.softDelete('memberships', id);
+    await Audit.log('membership_delete', entity: 'memberships', entityId: id,
+        summary: m == null ? id : '${m.planName} ${m.startDate}→${m.endDate}', amount: m?.total ?? 0);
+  }
 }
 
 class PaymentRepo {
@@ -248,9 +272,59 @@ class PaymentRepo {
       'receipt_no': receipt,
       'note': note,
       'received_by': Session.displayName.isEmpty ? (Session.username ?? '') : Session.displayName,
+      'kind': 'payment',
     });
     final p = await get(id);
-    return p!;
+    await Audit.log('payment', entity: 'payments', entityId: id, summary: '${p!.receiptNo} · ${p.memberCode} ${p.memberName} · $method', amount: amount);
+    return p;
+  }
+
+  /// Is payment mein se ab tak kitna wapas ho chuka.
+  static Future<double> refundedFor(String paymentId) async {
+    final v = await _db.sum("SELECT COALESCE(SUM(-amount), 0) FROM payments WHERE ref_id = ? AND kind = 'refund' AND deleted = 0",
+        [paymentId]);
+    return v;
+  }
+
+  /// Refund: alag entry (manfi raqam), asal payment wesi hi rehti hai — hisaab aur audit saaf.
+  /// [adjustFee] = membership ki fees bhi utni kam (member par baqaya na charhe, maslan ghalat charge / chhor gaya).
+  static Future<Payment> refund(
+    Payment p, {
+    required double amount,
+    required String method,
+    String reason = '',
+    bool adjustFee = true,
+  }) async {
+    Perm.require(Perm.canRefund, 'refund');
+    if (p.isRefund) throw ArgumentError('Cannot refund a refund');
+    final left = p.amount - await refundedFor(p.id);
+    if (amount <= 0 || amount > left + 0.009) {
+      throw ArgumentError('Refund must be between 1 and ${left.toStringAsFixed(0)}');
+    }
+    final receipt = await nextReceiptNo();
+    final id = await _db.insert('payments', {
+      'member_id': p.memberId,
+      'membership_id': p.membershipId,
+      'amount': -amount,
+      'method': method,
+      'paid_on': Fmt.todayYmd(),
+      'receipt_no': receipt,
+      'note': reason.isEmpty ? 'Refund of ${p.receiptNo}' : 'Refund of ${p.receiptNo}: $reason',
+      'received_by': Session.displayName.isEmpty ? (Session.username ?? '') : Session.displayName,
+      'kind': 'refund',
+      'ref_id': p.id,
+    });
+    final msId = p.membershipId;
+    if (adjustFee && msId != null) {
+      final ms = await MembershipRepo.get(msId);
+      if (ms != null) {
+        await _db.update('memberships', msId, {'total': (ms.total - amount).clamp(0, double.infinity).toDouble()});
+      }
+    }
+    final r = await get(id);
+    await Audit.log('refund', entity: 'payments', entityId: id,
+        summary: '${p.receiptNo} · ${p.memberCode} ${p.memberName}${reason.isEmpty ? '' : ' · $reason'}', amount: amount);
+    return r!;
   }
 
   static Future<Payment?> get(String id) async {
@@ -275,7 +349,14 @@ class PaymentRepo {
       _db.sum('SELECT COALESCE(SUM(amount), 0) FROM payments WHERE deleted = 0 AND paid_on >= ? AND paid_on <= ?',
           [fromYmd, toYmd]);
 
-  static Future<void> delete(String id) => _db.softDelete('payments', id);
+  static Future<void> delete(String id) async {
+    final p = await get(id);
+    if (p == null) return;
+    Perm.require(Perm.canDeletePayment(p.paidOn), 'delete payment');
+    await _db.softDelete('payments', id);
+    await Audit.log('payment_delete', entity: 'payments', entityId: id,
+        summary: '${p.receiptNo} · ${p.memberCode} ${p.memberName} · ${p.paidOn}', amount: p.amount);
+  }
 
   /// Member ka kul baqaya (bill - payments).
   static Future<double> duesOf(String memberId) async {
@@ -392,9 +473,25 @@ class ExpenseRepo {
       'SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE deleted = 0 AND date >= ? AND date <= ?',
       [fromYmd, toYmd]);
 
-  static Future<String> create(Expense e) => _db.insert('expenses', e.toMap());
-  static Future<void> save(Expense e) => _db.update('expenses', e.id, e.toMap());
-  static Future<void> delete(String id) => _db.softDelete('expenses', id);
+  static Future<String> create(Expense e) async {
+    Perm.require(Perm.canExpenses, 'expenses');
+    final id = await _db.insert('expenses', e.toMap());
+    await Audit.log('expense', entity: 'expenses', entityId: id, summary: '${e.category}${e.note.isEmpty ? '' : ' · ${e.note}'}', amount: e.amount);
+    return id;
+  }
+
+  static Future<void> save(Expense e) {
+    Perm.require(Perm.canExpenses, 'expenses');
+    return _db.update('expenses', e.id, e.toMap());
+  }
+
+  static Future<void> delete(String id) async {
+    Perm.require(Perm.canExpenses, 'expenses');
+    final r = await _db.byId('expenses', id);
+    await _db.softDelete('expenses', id);
+    await Audit.log('expense_delete', entity: 'expenses', entityId: id,
+        summary: r == null ? id : '${mStr(r, 'category')} · ${mStr(r, 'date')}', amount: r == null ? 0 : mDbl(r, 'amount'));
+  }
 }
 
 class MeasurementRepo {
@@ -568,10 +665,14 @@ class MonthReport {
     this.enquiriesJoined = 0,
   });
 
-  /// Naqad hisaab: fees + counter ka naqad - kharche - counter ke maal ki khareed.
+  /// Galle ka (naqad) hisaab: fees + counter ka naqad - kharche - counter ke maal ki khareed.
   double get cashIn => revenue + shop.paid;
   double get cashOut => expenses + stockPurchases;
-  double get profit => cashIn - cashOut;
+  double get cashNet => cashIn - cashOut;
+
+  /// Asal munafa: fees (refund ke baad) + counter ka munafa (farokht - bike maal ki khareed) - kharche.
+  /// Stock ki khareed yahan kharcha NAHI (wo maal abhi shelf par hai, bikne par cost mein aata hai).
+  double get profit => revenue + shop.grossProfit - expenses;
 
   static Future<MonthReport> load(DateTime month) async {
     final from = Fmt.ymd(DateTime.utc(month.year, month.month, 1));

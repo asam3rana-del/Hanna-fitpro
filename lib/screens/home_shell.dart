@@ -10,6 +10,7 @@ import '../utils/loc.dart';
 import '../widgets/refresh.dart';
 import '../widgets/ui.dart';
 import 'checkin_screen.dart';
+import 'audit_screen.dart';
 import 'cloud_setup_screen.dart';
 import 'dashboard_screen.dart';
 import 'enquiries_screen.dart';
@@ -288,6 +289,9 @@ class MoreScreen extends StatelessWidget {
       if (Session.isAdmin)
         (Icons.manage_accounts_outlined, Loc.t('Staff Logins', 'اسٹاف لاگ اِن'), Loc.t('Users & roles', 'یوزرز اور رولز'),
             pal.blue, pal.blueSoft, () => push(context, const UsersScreen())),
+      if (Session.isAdmin)
+        (Icons.fact_check_outlined, Loc.t('Audit Log', 'آڈٹ لاگ'), Loc.t('Who deleted / refunded what', 'کس نے کیا مٹایا / واپس کیا'),
+            pal.red, pal.redSoft, () => push(context, const AuditScreen())),
       (Icons.settings_outlined, Loc.t('Settings', 'سیٹنگز'), Loc.t('Gym profile, backup, sync', 'جم پروفائل، بیک اپ، سنک'),
           pal.muted, pal.cardAlt, () => push(context, const SettingsScreen())),
     ];

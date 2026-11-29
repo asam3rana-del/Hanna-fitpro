@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../db/user_repository.dart';
+import '../services/session.dart';
 import '../sync/cloud_config_store.dart';
 import '../sync/gym_sync.dart';
 import '../theme/theme_manager.dart';
+import '../utils/fmt.dart';
 import '../utils/loc.dart';
 import '../widgets/ui.dart';
 
@@ -26,7 +28,11 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
   final _apiKey = TextEditingController();
   final _appId = TextEditingController();
   final _code = TextEditingController();
+  final _join = TextEditingController();
   bool _busy = false;
+  String _myKey = '';
+  List<CloudDevice>? _devices;
+  bool _devBusy = false;
   bool _configured = false;
   String _savedCode = '';
 
@@ -38,7 +44,7 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
 
   @override
   void dispose() {
-    for (final c in [_json, _project, _apiKey, _appId, _code]) {
+    for (final c in [_json, _project, _apiKey, _appId, _code, _join]) {
       c.dispose();
     }
     super.dispose();
@@ -47,8 +53,10 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
   Future<void> _load() async {
     final c = await CloudConfigStore.get();
     final code = await GymSync.gymCode();
+    final key = await GymSync.joinKey();
     if (!mounted) return;
     setState(() {
+      _myKey = key;
       if (c != null) {
         _project.text = c.projectId;
         _apiKey.text = c.apiKey;
@@ -107,13 +115,21 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
       appId: _appId.text.trim(),
     ));
     GymSync.forgetCloudLogin();
+    if (_join.text.trim().isNotEmpty) {
+      await GymSync.setJoinKey(_join.text);
+    } else if (code != _savedCode) {
+      await GymSync.setJoinKey(''); // naya gym code: purani key us ki nahi
+    }
     if (code != _savedCode) {
       await GymSync.setGymCode(code);
       await GymSync.resetMarkers();
     }
     final msg = await GymSync.instance.syncNow();
+    final key = await GymSync.joinKey();
     if (!mounted) return;
     setState(() {
+      _myKey = key;
+      _join.clear();
       _busy = false;
       _savedCode = code;
       _code.text = code;
@@ -123,6 +139,124 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
     if (widget.joining && GymSync.instance.status.value.ok && await UserRepository.instance.hasAnyUser()) {
       if (mounted) Navigator.of(context).pop();
     }
+  }
+
+  Future<void> _loadDevices() async {
+    setState(() => _devBusy = true);
+    try {
+      final d = await GymSync.instance.devices();
+      if (mounted) setState(() => _devices = d);
+    } catch (e) {
+      if (mounted) toast(context, '$e'.replaceFirst('Bad state: ', ''));
+    } finally {
+      if (mounted) setState(() => _devBusy = false);
+    }
+  }
+
+  Future<void> _rotate() async {
+    final ok = await confirm(
+      context,
+      Loc.t('Make a new Join Key?', 'نئی Join Key بنائیں؟'),
+      Loc.t('Devices already connected keep working. New devices will need the new key.',
+          'جو ڈیوائسز جڑے ہیں وہ چلتے رہیں گے۔ نئے ڈیوائس کو نئی کی چاہیے ہوگی۔'),
+    );
+    if (!ok) return;
+    try {
+      final k = await GymSync.instance.rotateJoinKey();
+      if (mounted) setState(() => _myKey = k);
+    } catch (e) {
+      if (mounted) toast(context, '$e'.replaceFirst('Bad state: ', ''));
+    }
+  }
+
+  Future<void> _remove(CloudDevice d) async {
+    final ok = await confirm(
+      context,
+      Loc.t('Remove ${d.name}?', '${d.name} ہٹائیں؟'),
+      Loc.t('It will stop syncing immediately (use for a lost phone or staff who left). The Join Key also changes.',
+          'یہ فوراً سنک بند کر دے گا (گم فون یا چھوڑ جانے والے اسٹاف کے لیے)۔ Join Key بھی بدل جائے گی۔'),
+      danger: true,
+    );
+    if (!ok) return;
+    try {
+      final k = await GymSync.instance.removeDevice(d);
+      if (!mounted) return;
+      setState(() => _myKey = k);
+      toast(context, Loc.t('Removed ✓ — new Join Key: ${GymSync.prettyJoinKey(k)}', 'ہٹا دیا ✓ — نئی Join Key: ${GymSync.prettyJoinKey(k)}'));
+      await _loadDevices();
+    } catch (e) {
+      if (mounted) toast(context, '$e'.replaceFirst('Bad state: ', ''));
+    }
+  }
+
+  Widget _securityCard() {
+    return PCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (_myKey.isNotEmpty) ...[
+          Text(Loc.t('Join Key of this gym', 'اس جم کی Join Key'), style: TextStyle(color: pal.muted, fontSize: 12.5)),
+          const SizedBox(height: 4),
+          Row(children: [
+            Expanded(
+              child: SelectableText(GymSync.prettyJoinKey(_myKey),
+                  style: TextStyle(color: pal.gold, fontWeight: FontWeight.w900, fontSize: 22, letterSpacing: 2)),
+            ),
+            IconButton(
+              tooltip: Loc.t('Copy', 'کاپی'),
+              icon: Icon(Icons.copy, color: pal.gold),
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: GymSync.prettyJoinKey(_myKey)));
+                if (mounted) toast(context, Loc.t('Copied', 'کاپی ہو گئی'));
+              },
+            ),
+            if (Session.isAdmin)
+              IconButton(tooltip: Loc.t('New key', 'نئی کی'), icon: Icon(Icons.autorenew, color: pal.muted), onPressed: _rotate),
+          ]),
+          Text(
+            Loc.t('Give this to a NEW phone / PC of this gym (with the same Gym Code). Without it nobody can join, even with your Firebase file.',
+                'یہ صرف اس جم کے نئے فون / PC کو دیں (اسی جم کوڈ کے ساتھ)۔ اس کے بغیر کوئی نہیں جڑ سکتا، چاہے Firebase فائل اس کے پاس ہو۔'),
+            style: TextStyle(color: pal.muted, fontSize: 12),
+          ),
+          const SizedBox(height: 14),
+        ],
+        TextField(
+          controller: _join,
+          textCapitalization: TextCapitalization.characters,
+          decoration: ThemeManager.field(
+            Loc.t('Join Key (only when joining an existing gym)', 'Join Key (صرف موجودہ جم سے جڑتے وقت)'),
+            icon: Icons.vpn_key_outlined,
+            hint: 'ABCDE-FGHJK',
+          ),
+        ),
+        if (_configured && Session.isAdmin && !widget.joining) ...[
+          const SizedBox(height: 14),
+          Row(children: [
+            Expanded(
+              child: Text(Loc.t('Connected devices', 'جڑے ہوئے ڈیوائسز'), style: TextStyle(color: pal.ink, fontWeight: FontWeight.w800)),
+            ),
+            TextButton.icon(
+              onPressed: _devBusy ? null : _loadDevices,
+              icon: _devBusy
+                  ? SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: pal.gold))
+                  : Icon(Icons.devices, color: pal.gold),
+              label: Text(_devices == null ? Loc.t('Show', 'دکھائیں') : Loc.t('Refresh', 'تازہ')),
+            ),
+          ]),
+          for (final d in _devices ?? const <CloudDevice>[])
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(d.name.startsWith('PC') ? Icons.computer : Icons.smartphone, color: d.isThis ? pal.green : pal.muted),
+              title: Text('${d.name}${d.isThis ? Loc.t('  (this device)', '  (یہ ڈیوائس)') : ''}', style: TextStyle(color: pal.ink)),
+              subtitle: Text(
+                  '${d.user.isEmpty ? '' : '${d.user} · '}${d.atMs > 0 ? Loc.t('joined ', 'جڑا ') + Fmt.dateOf(DateTime.fromMillisecondsSinceEpoch(d.atMs)) : ''}',
+                  style: TextStyle(color: pal.muted, fontSize: 12)),
+              trailing: d.isThis
+                  ? null
+                  : IconButton(
+                      tooltip: Loc.t('Remove', 'ہٹائیں'), icon: Icon(Icons.remove_circle_outline, color: pal.red), onPressed: () => _remove(d)),
+            ),
+        ],
+      ]),
+    );
   }
 
   Future<void> _disconnect() async {
@@ -196,7 +330,8 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
                 _step('2', Loc.t('Build > Firestore Database > Create. Then Rules: paste firebase/firestore.rules and Publish.', 'Firestore Database بنائیں، پھر Rules میں firebase/firestore.rules پیسٹ کر کے Publish کریں۔')),
                 _step('3', Loc.t('Authentication > Sign-in method > turn ON "Anonymous".', 'Authentication > Sign-in method میں "Anonymous" آن کریں۔')),
                 _step('4', Loc.t('Project settings > Add Android app (com.hannasolutions.fitness) > download google-services.json and paste it below.', 'Project settings میں Android ایپ (com.hannasolutions.fitness) شامل کریں، google-services.json نیچے پیسٹ کریں۔')),
-                _step('5', Loc.t('Use the SAME Gym Code on every phone and PC of this gym.', 'اس جم کے ہر فون اور کمپیوٹر پر ایک ہی جم کوڈ لکھیں۔')),
+                _step('5', Loc.t('First device: Save & Sync — it gets a Join Key. Other phones / PCs: same Gym Code + that Join Key.',
+                    'پہلا ڈیوائس: محفوظ اور سنک — اسے Join Key ملے گی۔ باقی فون / PC: وہی جم کوڈ + وہ Join Key۔')),
               ]),
             ),
             SectionTitle(Loc.t('Firebase project', 'Firebase پراجیکٹ')),
@@ -247,12 +382,14 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  Loc.t('Keep it private — anyone with your Firebase file and this code can open your data.',
-                      'اسے راز رکھیں — Firebase فائل اور یہ کوڈ جس کے پاس ہو وہ ڈیٹا کھول سکتا ہے۔'),
+                  Loc.t('Same code on every device of this gym. New devices also need the Join Key (below).',
+                      'اس جم کے ہر ڈیوائس پر یہی کوڈ۔ نئے ڈیوائس کو نیچے والی Join Key بھی چاہیے۔'),
                   style: TextStyle(color: pal.muted, fontSize: 12),
                 ),
               ]),
             ),
+            SectionTitle(Loc.t('Security (Join Key)', 'حفاظت (Join Key)')),
+            _securityCard(),
             const SizedBox(height: 18),
             GoldButton(
               label: Loc.t('SAVE & SYNC NOW', 'محفوظ کریں اور سنک کریں'),

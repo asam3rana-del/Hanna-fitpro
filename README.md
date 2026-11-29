@@ -60,11 +60,28 @@ App ID: `com.hannasolutions.fitness` (Hanna POS ke saath alag install hoti hai).
 ## Online sync setup (ek dafa)
 1. console.firebase.google.com par naya project.
 2. **Firestore Database** > Create > **Rules** mein `firebase/firestore.rules` paste > Publish.
-   (Naye version mein rules badle hain — purana project ho to bhi dobara paste kar ke **Publish** karein.)
 3. **Authentication** > Sign-in method > **Anonymous** ON.
 4. Project settings > Android app add karein (`com.hannasolutions.fitness`) > `google-services.json` download.
-5. App mein: More > Settings > **Cloud sync setup** > JSON paste > **Gym Code** (mazboot code ke liye 🎲 button: `GYM-XXXX-XXXX`) > Save & Sync.
-6. Doosre phone / PC par: pehli screen par **"Join an existing gym"** > wahi JSON + wahi Gym Code.
+5. Pehla device: More > Settings > **Cloud sync setup** > JSON paste > **Gym Code** (🎲 se mazboot) > Save & Sync.
+   Usay ek **Join Key** milegi (ABCDE-FGHJK).
+6. Doosre phone / PC par: wahi JSON + wahi Gym Code + **Join Key** > Save & Sync.
+
+### Hifazat (Join Key)
+- Sirf register devices hi data parh / likh sakte hain (Firestore rules). Firebase file aur Gym Code kisi ke haath lag
+  bhi jayein to Join Key ke baghair kuch nahi khulta.
+- Owner: Cloud sync setup > **Connected devices** > gum phone / chhor jane wale staff ka device **Remove** — wo fauran
+  sync se bahar aur Join Key badal jati hai.
+- **Purane gym par update:** pehle har phone / PC par nayi app laga kar sync karein. Pehla updated device gym claim
+  karta hai (Join Key us ke paas); baqi devices par wo key daalein. Sab jur jayein, PHIR naye rules Publish karein.
+
+### Staff, audit, refund
+- Reception: members, check-in, fees, counter. Manager: + refund, kharche, stock; delete / void sirf aaj ka.
+  Owner: sab kuch + purani entries + **Audit Log** (More > Audit Log: kis ne kab kya mitaya / wapas kiya).
+- Refund: member profile > payment > ⋮ > **Refund** (wajah zaroori) — alag manfi entry, asal payment wesi hi; chahein to
+  membership fee bhi kam. Delete sirf ghalat entry ke liye.
+- 5 ghalat password ke baad login kuch der ke liye band (30 sec se 10 min).
+- Report: **Munafa** = fees + counter ka munafa − kharche; **Cash** (galla) alag.
+- App update se pehle database ki copy khud ban jati hai (`pre_upgrade/`).
 
 ## Folder
 - `lib/db` — SQLite (har table sync-ready: id, updated_at, deleted, dirty)

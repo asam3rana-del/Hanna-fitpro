@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -10,10 +11,13 @@ import 'package:sqflite/sqflite.dart' as sql;
 
 import '../db/gym_db.dart';
 import '../db/user_repository.dart';
+import '../services/audit.dart';
 import '../services/photo_service.dart';
+import '../services/session.dart';
 import '../utils/loc.dart';
 import 'clock_check.dart';
 import 'cloud_config_store.dart';
+import 'device_tag.dart';
 import 'firestore_rest.dart';
 
 /// Sync ki haalat (Settings > Cloud Sync aur header ka chhota sa nishan).
@@ -50,6 +54,8 @@ class GymSync {
   static final GymSync instance = GymSync._();
 
   static const _kCode = 'sync_gym_code';
+  static const _kJoinKey = 'sync_join_key';
+  static const _kJoined = 'sync_joined';
   static const _kLastOk = 'sync_last_ok';
   static const _pushBatch = 400;
   static const _pullPage = 300;
@@ -129,6 +135,12 @@ class GymSync {
         return clock;
       }
       final cloud = await _cloud(code);
+      // Hifazat: sirf register hue devices hi is gym ka data parh / likh sakte hain (Firestore rules).
+      final joinErr = await _ensureJoined(cloud, code);
+      if (joinErr != null) {
+        status.value = status.value.copyWith(running: false, ok: false, message: joinErr);
+        return joinErr;
+      }
 
       var pushed = 0;
       for (final t in GymDb.syncTables) {
@@ -154,7 +166,14 @@ class GymSync {
       status.value = SyncStatus(running: false, ok: true, message: m, lastOkMs: now);
       return m;
     } catch (e) {
-      final m = _explain(e);
+      var m = _explain(e);
+      if (_isDenied(e) && await _wasJoined()) {
+        // Pehle register tha, ab inkaar: owner ne device hataya ya rules badle. Dobara join karna hoga.
+        final p = await SharedPreferences.getInstance();
+        await p.remove(_kJoined);
+        m = Loc.t('This device is no longer allowed (removed by owner?). Enter the new Join Key in Cloud sync setup.',
+            'اس ڈیوائس کی اجازت ختم (مالک نے ہٹا دیا؟)۔ Cloud sync setup میں نئی Join Key ڈالیں۔');
+      }
       status.value = status.value.copyWith(running: false, ok: false, message: m);
       return m;
     } finally {
@@ -166,13 +185,163 @@ class GymSync {
     }
   }
 
+  // ---------------- device join (security) ----------------
+  //
+  // Cloud par: gyms/<CODE>/_meta/join {key}  — parha nahi ja sakta (rules), sirf rules isay milate hain.
+  //            gyms/<CODE>/_devices/<uid> {key, name, ...} — sirf sahi key wala device apna doc bana sakta hai.
+  // Baqi tables sirf un devices ke liye jin ka _devices doc hai. Pehla device gym "claim" karta hai (naya key
+  // banta hai); baqi devices ko owner se Join Key leni hoti hai. Device hatane par key badal jati hai.
+
+  static const _keyChars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+  static String newJoinKey() {
+    final r = Random.secure();
+    return List.generate(10, (_) => _keyChars[r.nextInt(_keyChars.length)]).join();
+  }
+
+  /// User ka likha key: bade huroof, sirf harf / number (dash / space hata do).
+  static String cleanJoinKey(String raw) => raw.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+
+  /// Dikhane ke liye: ABCDE-FGHJK.
+  static String prettyJoinKey(String k) => k.length == 10 ? '${k.substring(0, 5)}-${k.substring(5)}' : k;
+
+  static Future<String> joinKey() async => (await SharedPreferences.getInstance()).getString(_kJoinKey) ?? '';
+
+  /// Cloud setup se: doosre device ki di hui key. Agli sync is se join karegi.
+  static Future<void> setJoinKey(String raw) async {
+    final p = await SharedPreferences.getInstance();
+    final k = cleanJoinKey(raw);
+    if (k.isEmpty) {
+      await p.remove(_kJoinKey);
+    } else {
+      await p.setString(_kJoinKey, k);
+    }
+    await p.remove(_kJoined);
+  }
+
+  static bool _isDenied(Object e) =>
+      (e is FirebaseException && e.code == 'permission-denied') || (e is RestFirebaseException && e.code == 'permission-denied');
+
+  Future<bool> _wasJoined() async => ((await SharedPreferences.getInstance()).getString(_kJoined) ?? '').isNotEmpty;
+
+  static String get _platform => kIsWeb ? 'web' : Platform.operatingSystem;
+
+  Future<String?> _ensureJoined(_Cloud cloud, String code) async {
+    final prefs = await SharedPreferences.getInstance();
+    final cfg = await CloudConfigStore.get();
+    final marker = '${cfg?.projectId}|$code|${cloud.uid}';
+    if (prefs.getString(_kJoined) == marker) return null;
+
+    // Pehle se register? (apna device doc parhna hamesha jaiz)
+    try {
+      if (await cloud.getDoc('_devices/${cloud.uid}') != null) {
+        await prefs.setString(_kJoined, marker);
+        return null;
+      }
+    } catch (e) {
+      if (!_isDenied(e)) rethrow;
+    }
+
+    var key = cleanJoinKey(prefs.getString(_kJoinKey) ?? '');
+    if (key.isEmpty) {
+      // Purane (khule) rules par join doc parha ja sakta hai — wahi key apna lo (doosre device ki key na badlo).
+      try {
+        final j = await cloud.getDoc('_meta/join');
+        final k = j == null ? '' : cleanJoinKey('${j['key'] ?? ''}');
+        if (k.isNotEmpty) key = k;
+      } catch (e) {
+        if (!_isDenied(e)) rethrow;
+      }
+    }
+    if (key.isEmpty) {
+      // Naya gym: claim. Agar kisi aur ne pehle hi claim kiya ho to rules inkaar karenge.
+      final fresh = newJoinKey();
+      try {
+        await cloud.setDoc('_meta/join', {'key': fresh, 'owner': cloud.uid, 'created_at': GymDb.nowMs()});
+        key = fresh;
+      } catch (e) {
+        if (_isDenied(e)) {
+          return Loc.t('This Gym Code is already used by other devices. Enter the Join Key from the first device '
+              '(its Settings > Cloud sync setup).', 'یہ جم کوڈ پہلے سے دوسرے ڈیوائسز پر ہے۔ پہلے ڈیوائس کی Join Key ڈالیں '
+              '(اس کی Settings > Cloud sync setup میں)۔');
+        }
+        rethrow;
+      }
+    }
+    try {
+      await cloud.setDoc('_devices/${cloud.uid}', {
+        'key': key,
+        'name': '${_platform == 'windows' ? 'PC' : _platform} · ${DeviceTag.current}',
+        'platform': _platform,
+        'tag': DeviceTag.current,
+        'user': Session.displayName.isNotEmpty ? Session.displayName : (Session.username ?? ''),
+        'at': GymDb.nowMs(),
+      });
+    } catch (e) {
+      if (_isDenied(e)) {
+        return Loc.t('Wrong Join Key — check it on the first device (Settings > Cloud sync setup).',
+            'Join Key غلط ہے — پہلے ڈیوائس پر چیک کریں (Settings > Cloud sync setup)۔');
+      }
+      rethrow;
+    }
+    await prefs.setString(_kJoinKey, key);
+    await prefs.setString(_kJoined, marker);
+    return null;
+  }
+
+  Future<_Cloud> _readyCloud() async {
+    final code = await gymCode();
+    if (code.isEmpty || !await CloudConfigStore.isConfigured()) throw StateError('Cloud sync is not set up');
+    final cloud = await _cloud(code);
+    final err = await _ensureJoined(cloud, code);
+    if (err != null) throw StateError(err);
+    return cloud;
+  }
+
+  /// Is gym ke register devices.
+  Future<List<CloudDevice>> devices() async {
+    final cloud = await _readyCloud();
+    final docs = await cloud.listDocs('_devices');
+    return [
+      for (final d in docs)
+        CloudDevice(
+          uid: d.id,
+          name: '${d.data['name'] ?? d.id}',
+          user: '${d.data['user'] ?? ''}',
+          atMs: d.data['at'] is num ? (d.data['at'] as num).toInt() : 0,
+          isThis: d.id == cloud.uid,
+        ),
+    ]..sort((a, b) => b.atMs.compareTo(a.atMs));
+  }
+
+  /// Nayi Join Key (purani se naye devices join nahi kar sakenge; jo jure hain wo jure rehte hain).
+  Future<String> rotateJoinKey() async {
+    final cloud = await _readyCloud();
+    final k = newJoinKey();
+    await cloud.setDoc('_meta/join', {'key': k, 'owner': cloud.uid, 'rotated_by': cloud.uid, 'at': GymDb.nowMs()});
+    final mine = await cloud.getDoc('_devices/${cloud.uid}');
+    await cloud.setDoc('_devices/${cloud.uid}', {...?mine, 'key': k, 'at': GymDb.nowMs()});
+    final p = await SharedPreferences.getInstance();
+    await p.setString(_kJoinKey, k);
+    return k;
+  }
+
+  /// Device ko sync se nikaalo (phone gum / staff chhor gaya) — saath hi key badal jati hai. Wapas: nayi key.
+  Future<String> removeDevice(CloudDevice d) async {
+    final cloud = await _readyCloud();
+    if (d.uid == cloud.uid) throw StateError('Cannot remove this device');
+    await cloud.deleteDoc('_devices/${d.uid}');
+    await Audit.log('device_remove', entity: '_devices', entityId: d.uid, summary: d.name);
+    return rotateJoinKey();
+  }
+
   /// PC = REST, mobile = Firebase SDK.
   static bool get usesRest => !kIsWeb && Platform.isWindows;
 
   Future<_Cloud> _cloud(String code) async {
     if (usesRest) {
       await FirestoreRest.instance.idToken().timeout(const Duration(seconds: 40));
-      return _RestCloud(code);
+      return _RestCloud(code, await FirestoreRest.instance.currentUid() ?? '');
     }
     final app = await CloudConfigStore.firebaseApp();
     if (app == null) throw StateError('Firebase project not set');
@@ -180,7 +349,7 @@ class GymSync {
     if (auth.currentUser == null) {
       await auth.signInAnonymously().timeout(const Duration(seconds: 25));
     }
-    return _SdkCloud(FirebaseFirestore.instanceFor(app: app).collection('gyms').doc(code));
+    return _SdkCloud(FirebaseFirestore.instanceFor(app: app).collection('gyms').doc(code), auth.currentUser!.uid);
   }
 
   /// Cloud Sync Setup badalne par (naya project): PC ka purana token bhool jao.
@@ -327,7 +496,26 @@ class CloudDoc {
 }
 
 /// Sync ka cloud hissa — mobile (SDK) ya PC (REST). Faisle (dirty / last-write-wins) GymSync mein hi.
+/// Sync mein jura hua ek device.
+class CloudDevice {
+  final String uid;
+  final String name;
+  final String user;
+  final int atMs;
+  final bool isThis;
+  const CloudDevice({required this.uid, required this.name, this.user = '', this.atMs = 0, this.isThis = false});
+}
+
 abstract class _Cloud {
+  /// Is device ka cloud user (anonymous UID).
+  String get uid;
+
+  /// `gyms/<CODE>/` ke andar ka path ("_meta/join"). Na ho to null.
+  Future<Map<String, Object?>?> getDoc(String rel);
+  Future<void> setDoc(String rel, Map<String, Object?> data);
+  Future<void> deleteDoc(String rel);
+  Future<List<CloudDoc>> listDocs(String relCollection);
+
   /// Poore docs likho, har ek par `server_at` = server ka waqt.
   Future<void> setAll(String table, Map<String, Map<String, Object?>> docs);
 
@@ -336,8 +524,34 @@ abstract class _Cloud {
 }
 
 class _SdkCloud implements _Cloud {
-  _SdkCloud(this.root);
+  _SdkCloud(this.root, this.uid);
   final DocumentReference<Map<String, dynamic>> root;
+  @override
+  final String uid;
+
+  DocumentReference<Map<String, dynamic>> _doc(String rel) {
+    final parts = rel.split('/');
+    return root.collection(parts[0]).doc(parts[1]);
+  }
+
+  @override
+  Future<Map<String, Object?>?> getDoc(String rel) async {
+    final d = await _doc(rel).get(const GetOptions(source: Source.server));
+    final data = d.data();
+    return d.exists && data != null ? Map<String, Object?>.from(data) : null;
+  }
+
+  @override
+  Future<void> setDoc(String rel, Map<String, Object?> data) => _doc(rel).set(Map<String, dynamic>.from(data));
+
+  @override
+  Future<void> deleteDoc(String rel) => _doc(rel).delete();
+
+  @override
+  Future<List<CloudDoc>> listDocs(String relCollection) async {
+    final snap = await root.collection(relCollection).get(const GetOptions(source: Source.server));
+    return [for (final d in snap.docs) CloudDoc(d.id, Map<String, Object?>.from(d.data()), 0)];
+  }
 
   @override
   Future<void> setAll(String table, Map<String, Map<String, Object?>> docs) async {
@@ -370,9 +584,24 @@ class _SdkCloud implements _Cloud {
 }
 
 class _RestCloud implements _Cloud {
-  _RestCloud(this.code);
+  _RestCloud(this.code, this.uid);
   final String code;
+  @override
+  final String uid;
   FirestoreRest get _fs => FirestoreRest.instance;
+
+  @override
+  Future<Map<String, Object?>?> getDoc(String rel) async => (await _fs.getDoc('gyms/$code/$rel'))?.data;
+
+  @override
+  Future<void> setDoc(String rel, Map<String, Object?> data) => _fs.setDoc('gyms/$code/$rel', data);
+
+  @override
+  Future<void> deleteDoc(String rel) => _fs.deleteDoc('gyms/$code/$rel');
+
+  @override
+  Future<List<CloudDoc>> listDocs(String relCollection) async =>
+      [for (final d in await _fs.listDocs('gyms/$code/$relCollection')) CloudDoc(d.id, d.data, 0)];
 
   @override
   Future<void> setAll(String table, Map<String, Map<String, Object?>> docs) =>

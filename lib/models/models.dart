@@ -275,9 +275,15 @@ class Payment {
   final String receivedBy;
   final int createdAt;
 
+  /// 'payment' ya 'refund' (refund = manfi raqam, [refId] = asal payment).
+  final String kind;
+  final String? refId;
+
   /// Join se (list screens).
   final String memberName;
   final String memberCode;
+
+  bool get isRefund => kind == 'refund' || amount < 0;
 
   const Payment({
     required this.id,
@@ -290,6 +296,8 @@ class Payment {
     this.note = '',
     this.receivedBy = '',
     this.createdAt = 0,
+    this.kind = 'payment',
+    this.refId,
     this.memberName = '',
     this.memberCode = '',
   });
@@ -305,6 +313,8 @@ class Payment {
         note: mStr(m, 'note'),
         receivedBy: mStr(m, 'received_by'),
         createdAt: mInt(m, 'created_at'),
+        kind: mStr(m, 'kind').isEmpty ? 'payment' : mStr(m, 'kind'),
+        refId: mStrN(m, 'ref_id'),
         memberName: mStr(m, 'member_name'),
         memberCode: mStr(m, 'member_code'),
       );

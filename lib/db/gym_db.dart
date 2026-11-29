@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
@@ -15,7 +17,7 @@ class GymDb {
   static final GymDb instance = GymDb._();
 
   static const fileName = 'hanna_fitness.db';
-  static const schemaVersion = 3; // 2 = counter / shop, 3 = enquiries + member plans
+  static const schemaVersion = 4; // 2 = counter / shop, 3 = enquiries + member plans, 4 = refunds + audit log
 
   /// Cloud ke saath sync hone wali tables (is tarteeb mein push / pull).
   static const syncTables = <String>[
@@ -35,6 +37,7 @@ class GymDb {
     'sale_items',
     'enquiries',
     'member_notes',
+    'audit_log',
   ];
 
   /// Har likhne par barhta hai — screens isay sun kar refresh hoti hain.
@@ -55,6 +58,7 @@ class GymDb {
 
   Future<Database> _open() async {
     final p = await path;
+    await _copyBeforeUpgrade(p);
     return openDatabase(
       p,
       version: schemaVersion,
@@ -65,10 +69,40 @@ class GymDb {
         await createSchema(db);
       },
       onUpgrade: (db, oldV, newV) async {
-        // Aainda schema badle to yahan ALTER TABLE (purana data kabhi na mitayein).
+        // Purana data kabhi na mitayein: sirf nayi tables (IF NOT EXISTS) aur naye columns (ALTER TABLE ADD).
+        // Pehle columns (index inhi par banta hai), phir baqi schema.
+        await _addColumn(db, 'payments', 'kind', "TEXT NOT NULL DEFAULT 'payment'");
+        await _addColumn(db, 'payments', 'ref_id', 'TEXT');
         await createSchema(db);
       },
     );
+  }
+
+  static Future<void> _addColumn(Database db, String table, String column, String type) async {
+    final cols = (await db.rawQuery('PRAGMA table_info($table)')).map((r) => r['name']?.toString()).toSet();
+    if (!cols.contains(column)) await db.execute('ALTER TABLE $table ADD COLUMN $column $type');
+  }
+
+  /// Schema badalne (app update) se pehle DB file ki copy `pre_upgrade/` mein — update mein kuch ghalat ho to
+  /// data wapas. Aakhri 3 rakhte hain. Koi ghalti app ko nahi rokti.
+  static Future<void> _copyBeforeUpgrade(String dbPath) async {
+    try {
+      final f = File(dbPath);
+      if (!await f.exists()) return;
+      final ro = await openReadOnlyDatabase(dbPath);
+      final v = await ro.getVersion();
+      await ro.close();
+      if (v <= 0 || v >= schemaVersion) return;
+      final dir = Directory(join(File(dbPath).parent.path, 'pre_upgrade'));
+      if (!await dir.exists()) await dir.create(recursive: true);
+      await f.copy(join(dir.path, 'hanna_fitness-v$v-${DateTime.now().millisecondsSinceEpoch}.db'));
+      final old = dir.listSync().whereType<File>().toList()..sort((a, b) => b.path.compareTo(a.path));
+      for (final x in old.skip(3)) {
+        try {
+          x.deleteSync();
+        } catch (_) {}
+      }
+    } catch (_) {}
   }
 
   /// Restore ke liye: DB band karo (file badalne se pehle), phir agla call nayi file kholega.
@@ -108,7 +142,7 @@ class GymDb {
           'note TEXT, status TEXT NOT NULL DEFAULT \'active\', $_sync)',
       'CREATE TABLE IF NOT EXISTS payments (id TEXT PRIMARY KEY, member_id TEXT NOT NULL, membership_id TEXT, '
           'amount REAL NOT NULL DEFAULT 0, method TEXT, paid_on TEXT NOT NULL, receipt_no TEXT, note TEXT, '
-          'received_by TEXT, $_sync)',
+          'received_by TEXT, kind TEXT NOT NULL DEFAULT \'payment\', ref_id TEXT, $_sync)',
       'CREATE TABLE IF NOT EXISTS attendance (id TEXT PRIMARY KEY, member_id TEXT NOT NULL, date TEXT NOT NULL, '
           'check_in INTEGER, check_out INTEGER, by_user TEXT, $_sync)',
       'CREATE TABLE IF NOT EXISTS expenses (id TEXT PRIMARY KEY, category TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, '
@@ -135,6 +169,11 @@ class GymDb {
           'interest TEXT, source TEXT, note TEXT, follow_up TEXT, status TEXT NOT NULL DEFAULT \'new\', member_id TEXT, $_sync)',
       'CREATE TABLE IF NOT EXISTS member_notes (id TEXT PRIMARY KEY, member_id TEXT NOT NULL, kind TEXT NOT NULL, '
           'title TEXT, body TEXT, date TEXT, $_sync)',
+      // ---- Audit log (v4): kaun, kab, kya — sirf naya likha jata hai, kabhi badla / mitaya nahi ----
+      'CREATE TABLE IF NOT EXISTS audit_log (id TEXT PRIMARY KEY, at INTEGER NOT NULL DEFAULT 0, user TEXT, role TEXT, '
+          'device TEXT, action TEXT NOT NULL, entity TEXT, entity_id TEXT, summary TEXT, amount REAL NOT NULL DEFAULT 0, $_sync)',
+      'CREATE INDEX IF NOT EXISTS ix_audit_at ON audit_log(at)',
+      'CREATE INDEX IF NOT EXISTS ix_pay_ref ON payments(ref_id)',
       'CREATE INDEX IF NOT EXISTS ix_enq_follow ON enquiries(status, follow_up)',
       'CREATE INDEX IF NOT EXISTS ix_notes_member ON member_notes(member_id)',
       'CREATE INDEX IF NOT EXISTS ix_moves_product ON stock_moves(product_id)',

@@ -1,14 +1,55 @@
 rules_version = '2';
-// Hanna Fitness — Firestore rules.
-// Data: gyms/<GYM-CODE>/<table>/<row id>. Har device Anonymous sign-in karta hai.
-// Firebase Console > Firestore Database > Rules mein yeh poora paste kar ke "Publish" karein.
-// (Naye app updates mein nayi tables aayen to rules dobara badalne ki zaroorat nahi.)
+
+// Hanna Fitness — Firestore rules (mehfooz version: device join key).
+//
+//  gyms/<GYM-CODE>/_meta/join        { key }          — koi parh nahi sakta; sirf rules isay milate hain
+//  gyms/<GYM-CODE>/_devices/<uid>    { key, name… }   — sirf sahi Join Key wala device apna doc bana sakta hai
+//  gyms/<GYM-CODE>/<table>/<row id>                   — sirf register devices (jin ka _devices doc hai)
+//
+// Pehla device gym "claim" karta hai (naya key). Baqi devices ko owner se Join Key leni hoti hai.
+// Owner device hataye to key badal jati hai — hataya gaya device dobara nahi jur sakta.
+//
+// Firebase Console > Firestore Database > Rules: yeh sab paste karein > Publish.
+// (PEHLE har phone / PC par nayi app laga kar ek dafa Sync karein, phir Publish — warna purani app ka sync rukega.)
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /gyms/{gymCode}/{table}/{rowId} {
-      allow read, write: if request.auth != null && gymCode.size() >= 4;
+
+    function joinPath(gym) {
+      return /databases/$(database)/documents/gyms/$(gym)/_meta/join;
     }
-    // Baqi sab band.
+
+    function isDevice(gym) {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/gyms/$(gym)/_devices/$(request.auth.uid));
+    }
+
+    function validKey() {
+      return request.resource.data.key is string && request.resource.data.key.size() >= 8;
+    }
+
+    match /gyms/{gym}/_meta/join {
+      // Naya gym: pehla device (doc pehle se ho to yeh "update" hai — neeche wala rule).
+      allow create: if request.auth != null && gym.size() >= 4 && validKey()
+        && request.resource.data.owner == request.auth.uid;
+      // Key badalna: sirf jura hua device, aur likhe ke usi ne badli.
+      allow update: if isDevice(gym) && validKey() && request.resource.data.rotated_by == request.auth.uid;
+      allow read, delete: if false;
+    }
+
+    match /gyms/{gym}/_devices/{uid} {
+      // Join: apna hi doc, sahi key ke saath.
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && exists(joinPath(gym))
+        && request.resource.data.key == get(joinPath(gym)).data.key;
+      // Apna doc har koi dekh sakta hai (register hun ya nahi); fehrist / hatana sirf jure devices.
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow read, delete: if isDevice(gym);
+    }
+
+    match /gyms/{gym}/{table}/{rowId} {
+      allow read, write: if table != '_meta' && table != '_devices' && isDevice(gym);
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

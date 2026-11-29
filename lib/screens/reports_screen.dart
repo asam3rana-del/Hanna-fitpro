@@ -72,14 +72,17 @@ class _ReportsScreenState extends State<ReportsScreen> with AutoRefresh {
                   Row(children: [
                     _mini(Loc.t('Cash in', 'آمدنی'), Fmt.money(r.cashIn), pal.green),
                     _mini(Loc.t('Cash out', 'خرچ'), Fmt.money(r.cashOut), pal.red),
+                    _mini(Loc.t('Cash left', 'نقد بچت'), Fmt.money(r.cashNet), r.cashNet >= 0 ? pal.green : pal.red),
                     _mini(Loc.t('Margin', 'مارجن'),
-                        r.cashIn <= 0 ? '-' : '${(r.profit / r.cashIn * 100).toStringAsFixed(0)}%', pal.gold),
+                        (r.revenue + r.shop.total) <= 0 ? '-' : '${(r.profit / (r.revenue + r.shop.total) * 100).toStringAsFixed(0)}%', pal.gold),
                   ]),
                   const SizedBox(height: 10),
                   Text(
                     Loc.t(
-                      'Fees ${Fmt.money(r.revenue)} + counter ${Fmt.money(r.shop.paid)}  ·  expenses ${Fmt.money(r.expenses)} + stock bought ${Fmt.money(r.stockPurchases)}',
-                      'فیس ${Fmt.money(r.revenue)} + کاؤنٹر ${Fmt.money(r.shop.paid)}  ·  اخراجات ${Fmt.money(r.expenses)} + اسٹاک خرید ${Fmt.money(r.stockPurchases)}',
+                      'Profit = fees ${Fmt.money(r.revenue)} + counter profit ${Fmt.money(r.shop.grossProfit)} − expenses ${Fmt.money(r.expenses)}.  '
+                          'Cash: in ${Fmt.money(r.cashIn)} (fees + counter cash), out ${Fmt.money(r.cashOut)} (expenses + stock bought ${Fmt.money(r.stockPurchases)}).',
+                      'منافع = فیس ${Fmt.money(r.revenue)} + کاؤنٹر منافع ${Fmt.money(r.shop.grossProfit)} − اخراجات ${Fmt.money(r.expenses)}۔  '
+                          'نقد: آیا ${Fmt.money(r.cashIn)}، گیا ${Fmt.money(r.cashOut)} (اخراجات + اسٹاک خرید ${Fmt.money(r.stockPurchases)})۔',
                     ),
                     style: TextStyle(color: pal.onHeader.withValues(alpha: 0.6), fontSize: 12),
                   ),

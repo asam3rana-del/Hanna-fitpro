@@ -430,6 +430,53 @@ class FirestoreRest {
   }
 }
 
+extension FirestoreRestDocs on FirestoreRest {
+  /// Ek document (na ho to null). Ijazat na ho to RestFirebaseException('permission-denied').
+  Future<RestDoc?> getDoc(String path) async {
+    final c = await _config();
+    final p = path.split('/').map(Uri.encodeComponent).join('/');
+    try {
+      final r = await _send('GET', Uri.parse('${_root(c.projectId)}/$p'));
+      return r is Map ? RestDoc.fromJson(r) : null;
+    } on RestFirebaseException catch (e) {
+      if (e.code == 'not-found') return null;
+      rethrow;
+    }
+  }
+
+  /// Collection ke documents (300 tak — devices ki fehrist ke liye kaafi).
+  Future<List<RestDoc>> listDocs(String collectionPath) async {
+    final c = await _config();
+    final p = collectionPath.split('/').map(Uri.encodeComponent).join('/');
+    final r = await _send('GET', Uri.parse('${_root(c.projectId)}/$p?pageSize=300'));
+    final docs = r is Map ? r['documents'] : null;
+    return docs is List ? [for (final d in docs) if (d is Map) RestDoc.fromJson(d)] : <RestDoc>[];
+  }
+
+  /// Poora document likho (server_at ke baghair) — join / devices ke liye.
+  Future<void> setDoc(String path, Map<String, Object?> data) async {
+    final c = await _config();
+    await _send('POST', Uri.parse('${_root(c.projectId)}:commit'),
+        body: jsonEncode({
+          'writes': [
+            {
+              'update': {'name': docName(c.projectId, path), 'fields': encodeFields(data)}
+            }
+          ]
+        }));
+  }
+
+  Future<void> deleteDoc(String path) async {
+    final c = await _config();
+    await _send('POST', Uri.parse('${_root(c.projectId)}:commit'),
+        body: jsonEncode({
+          'writes': [
+            {'delete': docName(c.projectId, path)}
+          ]
+        }));
+  }
+}
+
 class _RawRes {
   final int status;
   final String body;

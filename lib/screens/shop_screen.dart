@@ -6,6 +6,7 @@ import '../models/models.dart';
 import '../models/shop_models.dart';
 import '../services/messaging.dart';
 import '../services/pdf_service.dart';
+import '../services/perm.dart';
 import '../services/session.dart';
 import '../theme/theme_manager.dart';
 import '../utils/fmt.dart';
@@ -682,7 +683,7 @@ Future<void> showSaleReceipt(BuildContext context, Sale sale) async {
           ),
         ),
       ]),
-      if (!sale.isVoid && Session.canManage) ...[
+      if (!sale.isVoid && Perm.canVoidSale(sale.date)) ...[
         const SizedBox(height: 8),
         TextButton.icon(
           onPressed: () async {

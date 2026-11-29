@@ -1,6 +1,8 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/shop_models.dart';
+import '../services/audit.dart';
+import '../services/perm.dart';
 import '../services/session.dart';
 import '../sync/device_tag.dart';
 import '../utils/fmt.dart';
@@ -89,7 +91,12 @@ class ShopRepo {
 
   static Future<String> create(Product p) => _db.insert('products', p.toMap());
   static Future<void> save(Product p) => _db.update('products', p.id, p.toMap());
-  static Future<void> delete(String id) => _db.softDelete('products', id);
+  static Future<void> delete(String id) async {
+    Perm.require(Perm.canAdjustStock, 'delete product');
+    final r = await _db.byId('products', id);
+    await _db.softDelete('products', id);
+    await Audit.log('product_delete', entity: 'products', entityId: id, summary: r == null ? id : mStr(r, 'name'));
+  }
 
   /// Maal aaya (purchase). [cost] fi unit; product ki khareed qeemat bhi isi par.
   static Future<void> stockIn({
@@ -113,11 +120,17 @@ class ShopRepo {
       'note': note,
     });
     if (cost > 0) await _db.update('products', productId, {'cost': cost});
+    final pr = await _db.byId('products', productId);
+    await Audit.log('stock_in', entity: 'products', entityId: productId,
+        summary: '${pr == null ? productId : mStr(pr, 'name')} +${_q(qty)}${supplier.isEmpty ? '' : ' · $supplier'}', amount: qty * cost);
   }
 
+  static String _q(double q) => q == q.roundToDouble() ? q.toStringAsFixed(0) : q.toStringAsFixed(2);
+
   /// Stock theek karna: [qty] + ya - (toot gaya, expire, ginti ka farq).
-  static Future<void> adjust({required String productId, required double qty, String note = ''}) =>
-      _db.insert('stock_moves', {
+  static Future<void> adjust({required String productId, required double qty, String note = ''}) async {
+    Perm.require(Perm.canAdjustStock, 'adjust stock');
+    await _db.insert('stock_moves', {
         'product_id': productId,
         'qty': qty,
         'kind': 'adjust',
@@ -128,6 +141,10 @@ class ShopRepo {
         'supplier': '',
         'note': note,
       });
+    final pr = await _db.byId('products', productId);
+    await Audit.log('stock_adjust', entity: 'products', entityId: productId,
+        summary: '${pr == null ? productId : mStr(pr, 'name')} ${qty >= 0 ? '+' : ''}${_q(qty)}${note.isEmpty ? '' : ' · $note'}');
+  }
 
   static Future<List<StockMove>> movesFor(String productId, {int limit = 200}) async {
     final r = await _db.rows(
@@ -253,7 +270,10 @@ class ShopRepo {
     }
     await _db.insertAll(rows);
     final s = await sale(saleId);
-    return s!;
+    await Audit.log('sale', entity: 'sales', entityId: saleId,
+        summary: '${s!.receiptNo} · ${lines.length} item(s)${s.total - s.paid > 0.5 ? ' · credit ${Fmt.money(s.total - s.paid)}' : ''}',
+        amount: s.total);
+    return s;
   }
 
   static Map<String, Object?> _move(String productId, double qty, String kind, String ref, String date) => {
@@ -294,6 +314,7 @@ class ShopRepo {
   /// Bill cancel: stock wapas, udhaar khatam (sale `void`).
   static Future<void> voidSale(Sale s) async {
     if (s.isVoid) return;
+    Perm.require(Perm.canVoidSale(s.date), 'void sale');
     final moves = await _db.rows(
       "SELECT * FROM stock_moves WHERE ref_id = ? AND kind = 'sale' AND deleted = 0",
       [s.id],
@@ -303,6 +324,7 @@ class ShopRepo {
     ];
     if (rows.isNotEmpty) await _db.insertAll(rows);
     await _db.update('sales', s.id, {'status': 'void'});
+    await Audit.log('sale_void', entity: 'sales', entityId: s.id, summary: '${s.receiptNo} · ${s.date}', amount: s.total);
   }
 
   static Future<ShopStats> stats(String fromYmd, String toYmd) async {

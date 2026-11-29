@@ -6,6 +6,7 @@ import '../db/user_repository.dart';
 import '../models/models.dart';
 import '../models/shop_models.dart';
 import '../services/messaging.dart';
+import '../services/perm.dart';
 import '../services/pdf_service.dart';
 import '../services/photo_service.dart';
 import '../services/session.dart';
@@ -443,6 +444,91 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
     ]);
   }
 
+  /// Repo ki ijazat wali ghalti (PermissionDenied / ArgumentError) toast mein, app nahi girti.
+  Future<void> _guard(Future<void> Function() f) async {
+    try {
+      await f();
+    } catch (e) {
+      if (mounted) toast(context, e is ArgumentError ? '${e.message}' : '$e');
+    }
+  }
+
+  Future<void> _refund(Payment p) async {
+    final left = p.amount - await PaymentRepo.refundedFor(p.id);
+    if (!mounted) return;
+    if (left <= 0.009) {
+      toast(context, Loc.t('This payment is already fully refunded', 'یہ ادائیگی پوری واپس ہو چکی ہے'));
+      return;
+    }
+    final amount = TextEditingController(text: left.toStringAsFixed(0));
+    final reason = TextEditingController();
+    var method = p.method;
+    var adjust = true;
+    var busy = false;
+    await showGymSheet<void>(
+      context,
+      title: Loc.t('Refund ${p.receiptNo}', 'واپسی ${p.receiptNo}'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(Loc.t('Paid ${Fmt.money(p.amount)} · can refund up to ${Fmt.money(left)}', 'ادا ${Fmt.money(p.amount)} · زیادہ سے زیادہ ${Fmt.money(left)} واپس'),
+              style: TextStyle(color: pal.muted)),
+          const SizedBox(height: 12),
+          TextField(
+            controller: amount,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            style: TextStyle(color: pal.ink),
+            decoration: ThemeManager.field(Loc.t('Refund amount', 'واپسی کی رقم'), icon: Icons.payments_outlined),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: reason,
+            style: TextStyle(color: pal.ink),
+            decoration: ThemeManager.field(Loc.t('Reason (required)', 'وجہ (ضروری)'), icon: Icons.edit_note),
+          ),
+          const SizedBox(height: 10),
+          Wrap(spacing: 8, children: [
+            for (final m in paymentMethods)
+              ChoiceChip(label: Text(m), selected: method == m, onSelected: (_) => setS(() => method = m)),
+          ]),
+          if (p.membershipId != null)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: adjust,
+              onChanged: (v) => setS(() => adjust = v),
+              title: Text(Loc.t('Reduce membership fee too', 'ممبرشپ فیس بھی کم کریں'), style: TextStyle(color: pal.ink)),
+              subtitle: Text(
+                  Loc.t('On: member owes nothing for this amount. Off: it shows as balance due again.',
+                      'آن: اس رقم کا بقایا نہیں بنے گا۔ آف: یہ دوبارہ بقایا میں آئے گی۔'),
+                  style: TextStyle(color: pal.muted, fontSize: 12)),
+            ),
+          const SizedBox(height: 12),
+          GoldButton(
+            label: Loc.t('GIVE REFUND', 'رقم واپس کریں'),
+            icon: Icons.undo,
+            busy: busy,
+            onPressed: () async {
+              final a = double.tryParse(amount.text.trim()) ?? 0;
+              if (reason.text.trim().isEmpty) {
+                toast(ctx, Loc.t('Write the reason', 'وجہ لکھیں'));
+                return;
+              }
+              setS(() => busy = true);
+              try {
+                await PaymentRepo.refund(p, amount: a, method: method, reason: reason.text.trim(), adjustFee: adjust);
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (mounted) toast(context, Loc.t('Refund saved ✓', 'واپسی محفوظ ✓'));
+              } catch (e) {
+                setS(() => busy = false);
+                if (ctx.mounted) toast(ctx, e is ArgumentError ? '${e.message}' : '$e');
+              }
+            },
+          ),
+        ]),
+      ),
+    );
+    _load();
+  }
+
   Widget _payments() {
     if (_pays.isEmpty) {
       return EmptyState(icon: Icons.payments_outlined, title: Loc.t('No payments yet', 'ابھی کوئی ادائیگی نہیں'));
@@ -452,7 +538,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
       PCard(
         color: pal.cardAlt,
         child: Row(children: [
-          Expanded(child: Text(Loc.t('Total paid', 'کل ادا'), style: TextStyle(color: pal.muted))),
+          Expanded(child: Text(Loc.t('Total paid (after refunds)', 'کل ادا (واپسی کے بعد)'), style: TextStyle(color: pal.muted))),
           Text(Fmt.money(total), style: TextStyle(color: pal.ink, fontWeight: FontWeight.w900, fontSize: 17)),
         ]),
       ),
@@ -468,26 +554,41 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
               await showReceiptActions(context, p, balance: bal, phone: _s?.member.phone ?? '');
             },
             child: Row(children: [
-              Icon(Icons.receipt_long, color: pal.green),
+              Icon(p.isRefund ? Icons.undo : Icons.receipt_long, color: p.isRefund ? pal.red : pal.green),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(Fmt.money(p.amount), style: TextStyle(color: pal.ink, fontWeight: FontWeight.w800)),
-                  Text('${Fmt.date(p.paidOn)} · ${p.method} · ${p.receiptNo}', style: TextStyle(color: pal.muted, fontSize: 12)),
+                  Text(
+                    p.isRefund ? '${Loc.t('Refund', 'واپسی')} ${Fmt.money(-p.amount)}' : Fmt.money(p.amount),
+                    style: TextStyle(color: p.isRefund ? pal.red : pal.ink, fontWeight: FontWeight.w800),
+                  ),
+                  Text('${Fmt.date(p.paidOn)} · ${p.method} · ${p.receiptNo}${p.receivedBy.isEmpty ? '' : ' · ${p.receivedBy}'}',
+                      style: TextStyle(color: pal.muted, fontSize: 12)),
                   if (p.note.isNotEmpty) Text(p.note, style: TextStyle(color: pal.muted, fontSize: 12)),
                 ]),
               ),
-              if (Session.canManage)
-                IconButton(
-                  tooltip: Loc.t('Delete', 'مٹائیں'),
-                  icon: Icon(Icons.delete_outline, color: pal.muted),
-                  onPressed: () async {
-                    final ok = await confirm(context, Loc.t('Delete this payment?', 'یہ ادائیگی مٹائیں؟'),
-                        '${Fmt.money(p.amount)} · ${p.receiptNo}', danger: true);
-                    if (ok) await PaymentRepo.delete(p.id);
+              if ((!p.isRefund && Perm.canRefund) || Perm.canDeletePayment(p.paidOn))
+                PopupMenuButton<String>(
+                  icon: Icon(Icons.more_vert, color: pal.muted),
+                  onSelected: (v) async {
+                    if (v == 'refund') await _refund(p);
+                    if (v == 'delete' && mounted) {
+                      final ok = await confirm(
+                          context,
+                          Loc.t('Delete this payment?', 'یہ ادائیگی مٹائیں؟'),
+                          '${Fmt.money(p.amount)} · ${p.receiptNo}\n'
+                              '${Loc.t('Prefer "Refund" if money was returned — delete is only for wrong entries. It is recorded in the audit log.', 'اگر پیسے واپس کیے تو "واپسی" استعمال کریں — مٹانا صرف غلط اندراج کے لیے ہے۔ یہ آڈٹ لاگ میں درج ہوگا۔')}',
+                          danger: true);
+                      if (ok) await _guard(() => PaymentRepo.delete(p.id));
+                    }
                   },
-                ),
-            ]),
+                  itemBuilder: (_) => [
+                    if (!p.isRefund && Perm.canRefund)
+                      PopupMenuItem(value: 'refund', child: Text(Loc.t('Refund', 'رقم واپس کریں'))),
+                    if (Perm.canDeletePayment(p.paidOn))
+                      PopupMenuItem(value: 'delete', child: Text(Loc.t('Delete (wrong entry)', 'مٹائیں (غلط اندراج)'), style: TextStyle(color: pal.red))),
+                  ],
+                ),            ]),
           ),
         ),
     ]);

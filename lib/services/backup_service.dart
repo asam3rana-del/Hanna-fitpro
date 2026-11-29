@@ -11,6 +11,7 @@ import 'package:sqflite/sqflite.dart';
 import '../db/gym_db.dart';
 import '../db/user_repository.dart';
 import '../sync/gym_sync.dart';
+import 'audit.dart';
 import 'photo_service.dart';
 
 /// Backup / Restore + roz ka khud-kaar (auto) backup (aakhri 7 din device par).
@@ -80,6 +81,7 @@ class BackupService {
     PhotoService.clearAll();
     await GymSync.resetMarkers();
     GymDb.instance.notifyChanged();
+    await Audit.log('restore');
     return 'Restore complete ✓';
   }
 
