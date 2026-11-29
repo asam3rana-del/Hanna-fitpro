@@ -74,6 +74,19 @@ App ID: `com.hannasolutions.fitness` (Hanna POS ke saath alag install hoti hai).
 - **Purane gym par update:** pehle har phone / PC par nayi app laga kar sync karein. Pehla updated device gym claim
   karta hai (Join Key us ke paas); baqi devices par wo key daalein. Sab jur jayein, PHIR naye rules Publish karein.
 
+### Hisaab kitaab (More > Accounts)
+- **Daily Summary** (aaj ya koi bhi din): sale, sale return, fees, refund, kharche, khareed, munafa, galle mein kitna
+  (Cash / JazzCash / Bank alag), haazri — WhatsApp par share.
+- **Profit & Loss** (mahina / saal / tareekhein): aamdani (fees + counter − return) − bike maal ki lagat − kharche.
+- **Balance Sheet** (kisi tareekh tak): naqad / bank, stock (khareed qeemat), members ka baqaya, advance, owner ka
+  sarmaya, munafa, suppliers ka dena — hamesha barabar (jaanch ka nishan).
+- **Sale return:** bill kholein > "Maal wapas" — qty, naqad wapas, stock mein wapas ya kharab.
+- **Purchase return:** product > "Purchase return" ya Accounts > Purchases.
+- **Suppliers (dena / payable):** khareed par supplier chunein, "Udhaar par" on karke jitna abhi diya likhein.
+  Supplier ka khata (har khareed / return / payment, baqi), **Pay** button, WhatsApp par khata. Balance Sheet mein
+  "Suppliers ka dena". Purchase return par supplier naqad de ya udhaar mein kaat de.
+- **Cash Book (owner):** opening cash, owner ne paisa daala / nikaala (yeh kharcha / aamdani nahi).
+
 ### Staff, audit, refund
 - Reception: members, check-in, fees, counter. Manager: + refund, kharche, stock; delete / void sirf aaj ka.
   Owner: sab kuch + purani entries + **Audit Log** (More > Audit Log: kis ne kab kya mitaya / wapas kiya).

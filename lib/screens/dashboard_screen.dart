@@ -10,6 +10,7 @@ import '../utils/loc.dart';
 import '../widgets/refresh.dart';
 import '../widgets/ui.dart';
 import '../widgets/watermark.dart';
+import 'accounts_screen.dart';
 import 'enquiries_screen.dart';
 import 'home_shell.dart';
 import 'license_screen.dart';
@@ -219,6 +220,10 @@ class _DashboardScreenState extends State<DashboardScreen> with AutoRefresh {
             _heroAction(Icons.how_to_reg, Loc.t('Check-in', 'حاضری'), () => HomeShell.tab.value = 2),
             _heroAction(Icons.payments_outlined, Loc.t('Collect fee', 'فیس وصول'), _collectFee),
             _heroAction(Icons.storefront, Loc.t('Counter sale', 'کاؤنٹر سیل'), () => HomeShell.tab.value = 3),
+            if (Session.canManage)
+              _heroAction(Icons.local_shipping_outlined, Loc.t('Purchase', 'خرید'), () => showPurchasePicker(context)),
+            if (Session.canManage)
+              _heroAction(Icons.today_outlined, Loc.t("Today's summary", 'آج کا خلاصہ'), () => push(context, const DailySummaryScreen())),
           ]),
         ]),
       );
@@ -320,7 +325,7 @@ class _DashboardScreenState extends State<DashboardScreen> with AutoRefresh {
           icon: Icons.trending_up,
           label: Loc.t('Profit this month', 'اس مہینے منافع'),
           value: Fmt.money(s.monthProfit),
-          hint: Loc.t('Fees + counter − expenses − stock', 'فیس + کاؤنٹر − اخراجات − اسٹاک'),
+          hint: Loc.t('Fees + counter profit − expenses', 'فیس + کاؤنٹر منافع − اخراجات'),
           color: pal.gold,
           soft: pal.goldSoft,
           onTap: () => push(context, const ReportsScreen()),

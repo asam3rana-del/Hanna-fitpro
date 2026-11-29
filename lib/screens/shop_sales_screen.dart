@@ -131,7 +131,11 @@ class _ShopSalesScreenState extends State<ShopSalesScreen> with AutoRefresh {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(Loc.t('Total sale', 'کل سیل'), style: TextStyle(color: pal.gold, fontWeight: FontWeight.w700)),
                   Text(Fmt.money(st.total), style: TextStyle(color: pal.onHeader, fontSize: 30, fontWeight: FontWeight.w900)),
-                  Text(Loc.t('${st.count} bills', '${st.count} بل'), style: TextStyle(color: pal.onHeader.withValues(alpha: 0.6))),
+                  Text(
+                      st.returnCount > 0
+                          ? Loc.t('${st.count} bills · returns ${Fmt.money(st.returns)} (${st.returnCount})', '${st.count} بل · ریٹرن ${Fmt.money(st.returns)} (${st.returnCount})')
+                          : Loc.t('${st.count} bills', '${st.count} بل'),
+                      style: TextStyle(color: pal.onHeader.withValues(alpha: 0.6))),
                   const SizedBox(height: 12),
                   Row(children: [
                     _mini(Loc.t('Cash in', 'نقد'), Fmt.money(st.paid), pal.green),
@@ -172,14 +176,16 @@ class _ShopSalesScreenState extends State<ShopSalesScreen> with AutoRefresh {
                     child: Row(children: [
                       Container(
                         padding: const EdgeInsets.all(9),
-                        decoration: BoxDecoration(color: s.isVoid ? pal.redSoft : pal.goldSoft, borderRadius: BorderRadius.circular(12)),
-                        child: Icon(s.isVoid ? Icons.block : Icons.shopping_bag_outlined, color: s.isVoid ? pal.red : pal.gold, size: 20),
+                        decoration: BoxDecoration(color: s.isVoid || s.isReturn ? pal.redSoft : pal.goldSoft, borderRadius: BorderRadius.circular(12)),
+                        child: Icon(s.isVoid ? Icons.block : (s.isReturn ? Icons.assignment_return_outlined : Icons.shopping_bag_outlined),
+                            color: s.isVoid || s.isReturn ? pal.red : pal.gold, size: 20),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Text(s.buyer, style: TextStyle(color: pal.ink, fontWeight: FontWeight.w800)),
-                          Text('${s.receiptNo} · ${Fmt.date(s.date)} · ${s.method}', style: TextStyle(color: pal.muted, fontSize: 12)),
+                          Text('${s.isReturn ? '${Loc.t('Return', 'ریٹرن')} · ' : ''}${s.receiptNo} · ${Fmt.date(s.date)} · ${s.method}',
+                              style: TextStyle(color: s.isReturn ? pal.red : pal.muted, fontSize: 12)),
                           if (s.credit > 0 && !s.isVoid)
                             Text('${Loc.t('On account', 'ادھار')} ${Fmt.money(s.credit)}',
                                 style: TextStyle(color: pal.purple, fontSize: 12, fontWeight: FontWeight.w700)),

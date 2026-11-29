@@ -15,8 +15,10 @@ class ShopStats {
   final double total; // kul farokht (discount ke baad)
   final double paid; // naqad wasool
   final double credit; // members ke udhaar mein gaya
-  final double cost; // bikne wale maal ki khareed qeemat
-  final int count;
+  final double cost; // bikne wale maal ki khareed qeemat (returns ke baad)
+  final int count; // sirf bill (returns nahi)
+  final double returns; // wapas hue maal ki raqam (musbat); total isay ghata kar hai
+  final int returnCount;
   final List<(String, double, double)> best; // (naam, qty, raqam)
 
   const ShopStats({
@@ -26,7 +28,12 @@ class ShopStats {
     required this.cost,
     required this.count,
     required this.best,
+    this.returns = 0,
+    this.returnCount = 0,
   });
+
+  /// Return se pehle ki farokht.
+  double get gross => total + returns;
 
   double get grossProfit => total - cost;
 }
@@ -105,9 +112,18 @@ class ShopRepo {
     double cost = 0,
     String? expiry,
     String supplier = '',
+    String? supplierId,
+    double? paid,
+    String method = 'Cash',
     String note = '',
     DateTime? date,
   }) async {
+    Perm.require(Perm.canAdjustStock, 'purchase');
+    final total = qty * cost;
+    final paidNow = paid == null ? total : paid.clamp(0, total < 0 ? 0 : total).toDouble();
+    if (total - paidNow > 0.5 && (supplierId == null || supplierId.isEmpty)) {
+      throw ArgumentError('Choose the supplier for a purchase on credit');
+    }
     await _db.insert('stock_moves', {
       'product_id': productId,
       'qty': qty,
@@ -117,12 +133,17 @@ class ShopRepo {
       'cost': cost,
       'expiry': (expiry == null || expiry.isEmpty) ? null : expiry,
       'supplier': supplier,
+      'supplier_id': supplierId,
+      'paid': paidNow,
+      'method': method,
       'note': note,
     });
     if (cost > 0) await _db.update('products', productId, {'cost': cost});
     final pr = await _db.byId('products', productId);
     await Audit.log('stock_in', entity: 'products', entityId: productId,
-        summary: '${pr == null ? productId : mStr(pr, 'name')} +${_q(qty)}${supplier.isEmpty ? '' : ' · $supplier'}', amount: qty * cost);
+        summary: '${pr == null ? productId : mStr(pr, 'name')} +${_q(qty)}${supplier.isEmpty ? '' : ' · $supplier'}'
+            '${total - paidNow > 0.5 ? ' · credit ${Fmt.money(total - paidNow)}' : ''}',
+        amount: total);
   }
 
   static String _q(double q) => q == q.roundToDouble() ? q.toStringAsFixed(0) : q.toStringAsFixed(2);
@@ -154,16 +175,65 @@ class ShopRepo {
     return r.map(StockMove.fromMap).toList();
   }
 
+  /// Khareed (purchase return ghata kar). Return ki qty manfi hai, is liye SUM(qty * cost) khud ghata deta hai.
   static Future<double> purchaseTotal(String fromYmd, String toYmd) => _db.sum(
-        "SELECT COALESCE(SUM(qty * cost), 0) FROM stock_moves WHERE deleted = 0 AND kind = 'purchase' "
+        "SELECT COALESCE(SUM(qty * cost), 0) FROM stock_moves WHERE deleted = 0 AND kind IN ('purchase', 'purchase_return') "
         'AND date >= ? AND date <= ?',
         [fromYmd, toYmd],
       );
 
+  /// Sirf purchase return ki raqam (musbat).
+  static Future<double> purchaseReturnTotal(String fromYmd, String toYmd) => _db.sum(
+        "SELECT COALESCE(SUM(-qty * cost), 0) FROM stock_moves WHERE deleted = 0 AND kind = 'purchase_return' "
+        'AND date >= ? AND date <= ?',
+        [fromYmd, toYmd],
+      );
+
+  /// Supplier ko maal wapas: stock kam, khareed kam (supplier se paisa wapas / adjust). [cost] fi unit.
+  static Future<void> purchaseReturn({
+    required String productId,
+    required double qty,
+    required double cost,
+    String supplier = '',
+    String? supplierId,
+    double? refund, // supplier ne naqad kitna lautaya (baqi us ke udhaar se katta hai); null = poora
+    String method = 'Cash',
+    String note = '',
+    DateTime? date,
+  }) async {
+    Perm.require(Perm.canAdjustStock, 'purchase return');
+    final value = qty * cost;
+    final back = refund == null ? value : refund.clamp(0, value < 0 ? 0 : value).toDouble();
+    if (value - back > 0.5 && (supplierId == null || supplierId.isEmpty)) {
+      throw ArgumentError('Choose the supplier (to reduce what you owe)');
+    }
+    if (qty <= 0) throw ArgumentError('Quantity must be more than 0');
+    final stock = (await stockMap())[productId] ?? 0;
+    if (qty > stock + 0.0001) throw ArgumentError('Only ${_q(stock)} in stock');
+    await _db.insert('stock_moves', {
+      'product_id': productId,
+      'qty': -qty,
+      'kind': 'purchase_return',
+      'ref_id': null,
+      'date': Fmt.ymd(date ?? Fmt.today()),
+      'cost': cost,
+      'expiry': null,
+      'supplier': supplier,
+      'supplier_id': supplierId,
+      'paid': -back, // manfi = paisa wapas aaya
+      'method': method,
+      'note': note,
+    });
+    final pr = await _db.byId('products', productId);
+    await Audit.log('purchase_return', entity: 'products', entityId: productId,
+        summary: '${pr == null ? productId : mStr(pr, 'name')} −${_q(qty)}${supplier.isEmpty ? '' : ' · $supplier'}${note.isEmpty ? '' : ' · $note'}',
+        amount: qty * cost);
+  }
+
   static Future<List<StockMove>> purchasesBetween(String fromYmd, String toYmd) async {
     final r = await _db.rows(
       "SELECT sm.*, p.name AS product_name FROM stock_moves sm LEFT JOIN products p ON p.id = sm.product_id "
-      "WHERE sm.deleted = 0 AND sm.kind = 'purchase' AND sm.date >= ? AND sm.date <= ? ORDER BY sm.date DESC, sm.created_at DESC",
+      "WHERE sm.deleted = 0 AND sm.kind IN ('purchase', 'purchase_return') AND sm.date >= ? AND sm.date <= ? ORDER BY sm.date DESC, sm.created_at DESC",
       [fromYmd, toYmd],
     );
     return r.map(StockMove.fromMap).toList();
@@ -315,8 +385,11 @@ class ShopRepo {
   static Future<void> voidSale(Sale s) async {
     if (s.isVoid) return;
     Perm.require(Perm.canVoidSale(s.date), 'void sale');
+    if (!s.isReturn && await _db.count("SELECT COUNT(*) FROM sales WHERE ref_id = ? AND kind = 'return' AND deleted = 0 AND status != 'void'", [s.id]) > 0) {
+      throw ArgumentError('This bill has returns — cancel the returns first');
+    }
     final moves = await _db.rows(
-      "SELECT * FROM stock_moves WHERE ref_id = ? AND kind = 'sale' AND deleted = 0",
+      "SELECT * FROM stock_moves WHERE ref_id = ? AND kind IN ('sale', 'return') AND deleted = 0",
       [s.id],
     );
     final rows = <(String, Map<String, Object?>)>[
@@ -327,10 +400,110 @@ class ShopRepo {
     await Audit.log('sale_void', entity: 'sales', entityId: s.id, summary: '${s.receiptNo} · ${s.date}', amount: s.total);
   }
 
+  /// Har bill-line ka ab tak wapas hua qty (item id -> qty, musbat).
+  static Future<Map<String, double>> returnedQty(String saleId) async {
+    final r = await _db.rows(
+      'SELECT si.ref_id AS k, COALESCE(SUM(-si.qty), 0) AS q FROM sale_items si JOIN sales s ON s.id = si.sale_id '
+      "WHERE s.ref_id = ? AND s.kind = 'return' AND s.deleted = 0 AND s.status != 'void' AND si.deleted = 0 GROUP BY si.ref_id",
+      [saleId],
+    );
+    return {for (final row in r) mStr(row, 'k'): mDbl(row, 'q')};
+  }
+
+  /// Sale return: [qtyByItem] (asal bill ki line id -> kitna wapas). Naya "return" bill banta hai (manfi raqam /
+  /// qty) — asal bill wesa hi rehta hai, hisaab (farokht, munafa, udhaar) khud theek ho jata hai.
+  ///  * [refund] = customer ko naqad wapas (baqi member ke udhaar se katta hai).
+  ///  * [restock] = maal theek hai, wapas stock mein (false = kharab: stock nahi, cost nuksan mein hi rehti hai).
+  static Future<Sale> returnSale(
+    Sale s,
+    Map<String, double> qtyByItem, {
+    required double refund,
+    String method = 'Cash',
+    String reason = '',
+    bool restock = true,
+  }) async {
+    Perm.require(Perm.canRefund, 'sale return');
+    if (s.isVoid || s.isReturn) throw ArgumentError('This bill cannot be returned');
+    final items = await ShopRepo.items(s.id);
+    final done = await returnedQty(s.id);
+    final byId = {for (final p in await products()) p.id: p};
+    final factor = s.subtotal > 0.009 ? s.total / s.subtotal : 1.0; // bill ka discount barabar baanto
+    final retId = GymDb.newId();
+    final today = Fmt.todayYmd();
+    final rows = <(String, Map<String, Object?>)>[];
+    var value = 0.0;
+    for (final it in items) {
+      final q = qtyByItem[it.id] ?? 0;
+      if (q <= 0) continue;
+      final left = it.qty - (done[it.id] ?? 0);
+      if (q > left + 0.0001) throw ArgumentError('${it.name}: only ${_q(left)} can be returned');
+      final lineValue = q * it.price * factor;
+      final unitCost = it.qty > 0 ? it.cost / it.qty : 0.0;
+      value += lineValue;
+      rows.add((
+        'sale_items',
+        {
+          'sale_id': retId,
+          'product_id': it.productId,
+          'name': it.name,
+          'qty': -q,
+          'unit': it.unit,
+          'price': it.price,
+          'cost': restock ? -(unitCost * q) : 0,
+          'total': -lineValue,
+          'ref_id': it.id,
+        }
+      ));
+      final p = byId[it.productId];
+      if (restock && p != null) {
+        if (p.tracksStock) {
+          final serving = it.unit != 'pc' && it.unit == p.servingName && p.servingsPerUnit > 0;
+          rows.add(('stock_moves', _move(p.id, serving ? q / p.servingsPerUnit : q, 'return', retId, today)));
+        } else if (p.isCombo) {
+          for (final part in p.parts) {
+            rows.add(('stock_moves', _move(part.productId, part.qty * q, 'return', retId, today)));
+          }
+        }
+      }
+    }
+    if (value <= 0) throw ArgumentError('Choose what is being returned');
+    // Walk-in: hamesha poora paisa wapas. Member: zyada se zyada return ki raqam.
+    final cash = s.memberId == null ? value : refund.clamp(0, value).toDouble();
+    final receipt = await nextReceipt();
+    rows.insert(0, (
+      'sales',
+      {
+        'id': retId,
+        'member_id': s.memberId,
+        'customer_name': s.customerName,
+        'date': today,
+        'subtotal': -value,
+        'discount': 0,
+        'total': -value,
+        'paid': -cash,
+        'method': method,
+        'receipt_no': receipt,
+        'note': reason.isEmpty ? 'Return of ${s.receiptNo}' : 'Return of ${s.receiptNo}: $reason',
+        'by_user': Session.displayName.isEmpty ? (Session.username ?? '') : Session.displayName,
+        'status': 'done',
+        'kind': 'return',
+        'ref_id': s.id,
+      }
+    ));
+    await _db.insertAll(rows);
+    final r = await sale(retId);
+    await Audit.log('sale_return', entity: 'sales', entityId: retId,
+        summary: '${s.receiptNo} → ${r!.receiptNo}${restock ? '' : ' (damaged)'}${reason.isEmpty ? '' : ' · $reason'}', amount: value);
+    return r;
+  }
+
   static Future<ShopStats> stats(String fromYmd, String toYmd) async {
     const live = "s.deleted = 0 AND s.status != 'void' AND s.date >= ? AND s.date <= ?";
     final sums = await _db.rows(
-      'SELECT COALESCE(SUM(s.total), 0) AS t, COALESCE(SUM(s.paid), 0) AS p, COUNT(*) AS c FROM sales s WHERE $live',
+      "SELECT COALESCE(SUM(s.total), 0) AS t, COALESCE(SUM(s.paid), 0) AS p, "
+      "COALESCE(SUM(CASE WHEN s.kind = 'return' THEN 0 ELSE 1 END), 0) AS c, "
+      "COALESCE(SUM(CASE WHEN s.kind = 'return' THEN -s.total ELSE 0 END), 0) AS r, "
+      "COALESCE(SUM(CASE WHEN s.kind = 'return' THEN 1 ELSE 0 END), 0) AS rc FROM sales s WHERE $live",
       [fromYmd, toYmd],
     );
     final cost = await _db.sum(
@@ -351,6 +524,8 @@ class ShopRepo {
       credit: (total - paid) > 0 ? total - paid : 0,
       cost: cost,
       count: mInt(row, 'c'),
+      returns: mDbl(row, 'r'),
+      returnCount: mInt(row, 'rc'),
       best: [for (final b in best) (mStr(b, 'n'), mDbl(b, 'q'), mDbl(b, 't'))],
     );
   }

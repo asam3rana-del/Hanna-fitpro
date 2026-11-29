@@ -17,7 +17,7 @@ class GymDb {
   static final GymDb instance = GymDb._();
 
   static const fileName = 'hanna_fitness.db';
-  static const schemaVersion = 4; // 2 = counter / shop, 3 = enquiries + member plans, 4 = refunds + audit log
+  static const schemaVersion = 6; // 2 = counter / shop, 3 = enquiries + member plans, 4 = refunds + audit log, 5 = returns + cash book, 6 = suppliers
 
   /// Cloud ke saath sync hone wali tables (is tarteeb mein push / pull).
   static const syncTables = <String>[
@@ -38,6 +38,9 @@ class GymDb {
     'enquiries',
     'member_notes',
     'audit_log',
+    'cash_book',
+    'suppliers',
+    'supplier_payments',
   ];
 
   /// Har likhne par barhta hai — screens isay sun kar refresh hoti hain.
@@ -73,6 +76,13 @@ class GymDb {
         // Pehle columns (index inhi par banta hai), phir baqi schema.
         await _addColumn(db, 'payments', 'kind', "TEXT NOT NULL DEFAULT 'payment'");
         await _addColumn(db, 'payments', 'ref_id', 'TEXT');
+        await _addColumn(db, 'sales', 'kind', "TEXT NOT NULL DEFAULT 'sale'");
+        await _addColumn(db, 'sales', 'ref_id', 'TEXT');
+        await _addColumn(db, 'sale_items', 'ref_id', 'TEXT');
+        // v6: khareed par kitna diya / kis tareeqe se / kis supplier se (purani khareed: paid = NULL = poora naqad).
+        await _addColumn(db, 'stock_moves', 'supplier_id', 'TEXT');
+        await _addColumn(db, 'stock_moves', 'paid', 'REAL');
+        await _addColumn(db, 'stock_moves', 'method', 'TEXT');
         await createSchema(db);
       },
     );
@@ -156,14 +166,14 @@ class GymDb {
           'serving_price REAL NOT NULL DEFAULT 0, parts TEXT, active INTEGER NOT NULL DEFAULT 1, notes TEXT, $_sync)',
       'CREATE TABLE IF NOT EXISTS stock_moves (id TEXT PRIMARY KEY, product_id TEXT NOT NULL, qty REAL NOT NULL DEFAULT 0, '
           'kind TEXT NOT NULL, ref_id TEXT, date TEXT NOT NULL, cost REAL NOT NULL DEFAULT 0, expiry TEXT, supplier TEXT, '
-          'note TEXT, $_sync)',
+          'note TEXT, supplier_id TEXT, paid REAL, method TEXT, $_sync)',
       'CREATE TABLE IF NOT EXISTS sales (id TEXT PRIMARY KEY, member_id TEXT, customer_name TEXT, date TEXT NOT NULL, '
           'subtotal REAL NOT NULL DEFAULT 0, discount REAL NOT NULL DEFAULT 0, total REAL NOT NULL DEFAULT 0, '
           'paid REAL NOT NULL DEFAULT 0, method TEXT, receipt_no TEXT, note TEXT, by_user TEXT, '
-          'status TEXT NOT NULL DEFAULT \'done\', $_sync)',
+          'status TEXT NOT NULL DEFAULT \'done\', kind TEXT NOT NULL DEFAULT \'sale\', ref_id TEXT, $_sync)',
       'CREATE TABLE IF NOT EXISTS sale_items (id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, product_id TEXT, name TEXT, '
           'qty REAL NOT NULL DEFAULT 0, unit TEXT, price REAL NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0, '
-          'total REAL NOT NULL DEFAULT 0, $_sync)',
+          'total REAL NOT NULL DEFAULT 0, ref_id TEXT, $_sync)',
       // ---- Enquiries (leads) + member workout / diet plans (v3) ----
       'CREATE TABLE IF NOT EXISTS enquiries (id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT, gender TEXT, '
           'interest TEXT, source TEXT, note TEXT, follow_up TEXT, status TEXT NOT NULL DEFAULT \'new\', member_id TEXT, $_sync)',
@@ -173,6 +183,19 @@ class GymDb {
       'CREATE TABLE IF NOT EXISTS audit_log (id TEXT PRIMARY KEY, at INTEGER NOT NULL DEFAULT 0, user TEXT, role TEXT, '
           'device TEXT, action TEXT NOT NULL, entity TEXT, entity_id TEXT, summary TEXT, amount REAL NOT NULL DEFAULT 0, $_sync)',
       'CREATE INDEX IF NOT EXISTS ix_audit_at ON audit_log(at)',
+      // ---- Cash book (v5): opening balance, owner ka paisa daalna / nikaalna ----
+      'CREATE TABLE IF NOT EXISTS cash_book (id TEXT PRIMARY KEY, date TEXT NOT NULL, kind TEXT NOT NULL, '
+          'amount REAL NOT NULL DEFAULT 0, method TEXT, note TEXT, by_user TEXT, $_sync)',
+      'CREATE INDEX IF NOT EXISTS ix_cash_date ON cash_book(date)',
+      // ---- Suppliers (v6): udhaar par khareed, supplier ko payment ----
+      'CREATE TABLE IF NOT EXISTS suppliers (id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT, note TEXT, '
+          'active INTEGER NOT NULL DEFAULT 1, $_sync)',
+      'CREATE TABLE IF NOT EXISTS supplier_payments (id TEXT PRIMARY KEY, supplier_id TEXT NOT NULL, date TEXT NOT NULL, '
+          'amount REAL NOT NULL DEFAULT 0, method TEXT, note TEXT, by_user TEXT, $_sync)',
+      'CREATE INDEX IF NOT EXISTS ix_moves_supplier ON stock_moves(supplier_id)',
+      'CREATE INDEX IF NOT EXISTS ix_spay_supplier ON supplier_payments(supplier_id, date)',
+      'CREATE INDEX IF NOT EXISTS ix_sales_ref ON sales(ref_id)',
+      'CREATE INDEX IF NOT EXISTS ix_items_ref ON sale_items(ref_id)',
       'CREATE INDEX IF NOT EXISTS ix_pay_ref ON payments(ref_id)',
       'CREATE INDEX IF NOT EXISTS ix_enq_follow ON enquiries(status, follow_up)',
       'CREATE INDEX IF NOT EXISTS ix_notes_member ON member_notes(member_id)',

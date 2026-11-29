@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../db/shop_repo.dart';
+import '../db/supplier_repo.dart';
 import '../models/shop_models.dart';
 import '../services/session.dart';
 import '../theme/theme_manager.dart';
@@ -8,6 +9,7 @@ import '../utils/fmt.dart';
 import '../utils/loc.dart';
 import '../widgets/refresh.dart';
 import '../widgets/ui.dart';
+import 'suppliers_screen.dart';
 
 enum _StockFilter { all, low, out, expiring }
 
@@ -239,6 +241,8 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> with AutoRefr
         'purchase' => Loc.t('Stock in', 'مال آیا'),
         'sale' => Loc.t('Sold', 'بکا'),
         'void' => Loc.t('Bill cancelled', 'بل منسوخ'),
+        'return' => Loc.t('Customer returned', 'گاہک نے واپس کیا'),
+        'purchase_return' => Loc.t('Returned to supplier', 'سپلائر کو واپس'),
         _ => Loc.t('Adjusted', 'درستی'),
       };
 
@@ -312,6 +316,12 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> with AutoRefr
                   ),
                 ),
               ]),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () => showPurchaseReturnSheet(context, p),
+                icon: Icon(Icons.assignment_return_outlined, color: pal.red),
+                label: Text(Loc.t('Purchase return (to supplier)', 'پرچیز ریٹرن (سپلائر کو واپس)'), style: TextStyle(color: pal.red)),
+              ),
             ],
             if (_lots.isNotEmpty) ...[
               SectionTitle(Loc.t('Expiry of current stock', 'موجودہ اسٹاک کی ایکسپائری')),
@@ -607,10 +617,14 @@ Future<void> showProductForm(BuildContext context, {Product? product, required L
 Future<void> showStockInSheet(BuildContext context, Product p) async {
   final qty = TextEditingController();
   final cost = TextEditingController(text: p.cost > 0 ? p.cost.toStringAsFixed(0) : '');
-  final supplier = TextEditingController();
   final note = TextEditingController();
+  final paid = TextEditingController(text: '0');
   DateTime? expiry;
   var date = Fmt.today();
+  Supplier? sup;
+  var credit = false; // udhaar par
+  var method = 'Cash';
+  var busy = false;
   await showGymSheet<void>(
     context,
     title: Loc.t('Stock in — ${p.name}', 'مال آیا — ${p.name}'),
@@ -654,26 +668,69 @@ Future<void> showStockInSheet(BuildContext context, Product p) async {
           ),
         ),
         const SizedBox(height: 10),
-        TextField(controller: supplier, decoration: ThemeManager.field(Loc.t('Supplier (optional)', 'سپلائر (اختیاری)'), icon: Icons.local_shipping_outlined)),
+        InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () async {
+            final x = await pickSupplier(ctx);
+            if (x != null) setSheet(() => sup = x);
+          },
+          child: InputDecorator(
+            decoration: ThemeManager.field(Loc.t('Supplier', 'سپلائر'), icon: Icons.local_shipping_outlined,
+                suffix: sup == null ? null : IconButton(icon: Icon(Icons.close, color: pal.muted), onPressed: () => setSheet(() => sup = null))),
+            child: Text(sup?.name ?? Loc.t('Choose (needed for credit)', 'چنیں (ادھار کے لیے ضروری)'),
+                style: TextStyle(color: sup == null ? pal.muted : pal.ink)),
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          value: credit,
+          onChanged: (v) => setSheet(() => credit = v),
+          title: Text(Loc.t('On credit (pay later)', 'ادھار پر (بعد میں ادائیگی)'), style: TextStyle(color: pal.ink)),
+          subtitle: Text(
+              credit
+                  ? Loc.t('Write what you paid now (0 = all on credit).', 'ابھی جتنا دیا وہ لکھیں (0 = سارا ادھار)۔')
+                  : Loc.t('Full amount paid now.', 'پوری رقم ابھی ادا۔'),
+              style: TextStyle(color: pal.muted, fontSize: 12)),
+        ),
+        if (credit)
+          TextField(
+            controller: paid,
+            keyboardType: TextInputType.number,
+            decoration: ThemeManager.field(Loc.t('Paid now', 'ابھی دیا'), icon: Icons.payments_outlined),
+          ),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, children: [
+          for (final m in paymentMethods) ChoiceChip(label: Text(m), selected: method == m, onSelected: (_) => setSheet(() => method = m)),
+        ]),
         const SizedBox(height: 10),
-        TextField(controller: note, decoration: ThemeManager.field(Loc.t('Note', 'نوٹ'), icon: Icons.notes)),
+        TextField(controller: note, decoration: ThemeManager.field(Loc.t('Note / bill no.', 'نوٹ / بل نمبر'), icon: Icons.notes)),
         const SizedBox(height: 18),
         GoldButton(
           label: Loc.t('ADD TO STOCK', 'اسٹاک میں شامل کریں'),
+          busy: busy,
           onPressed: () async {
             final q = Fmt.toDouble(qty.text);
             if (q <= 0) return;
             final e = expiry;
-            await ShopRepo.stockIn(
-              productId: p.id,
-              qty: q,
-              cost: Fmt.toDouble(cost.text),
-              expiry: e == null ? null : Fmt.ymd(e),
-              supplier: supplier.text.trim(),
-              note: note.text.trim(),
-              date: date,
-            );
-            if (ctx.mounted) Navigator.pop(ctx);
+            setSheet(() => busy = true);
+            try {
+              await ShopRepo.stockIn(
+                productId: p.id,
+                qty: q,
+                cost: Fmt.toDouble(cost.text),
+                expiry: e == null ? null : Fmt.ymd(e),
+                supplier: sup?.name ?? '',
+                supplierId: sup?.id,
+                paid: credit ? Fmt.toDouble(paid.text) : null,
+                method: method,
+                note: note.text.trim(),
+                date: date,
+              );
+              if (ctx.mounted) Navigator.pop(ctx);
+            } catch (err) {
+              setSheet(() => busy = false);
+              if (ctx.mounted) toast(ctx, err is ArgumentError ? '${err.message}' : '$err');
+            }
           },
         ),
       ]),
@@ -720,4 +777,193 @@ Future<void> showAdjustSheet(BuildContext context, Product p) async {
       ]),
     ),
   );
+}
+
+/// "Maal aaya" (purchase) — kahin se bhi: pehle product chunein, phir qty / qeemat / expiry.
+/// Products na hon to pehle products wali screen.
+Future<void> showPurchasePicker(BuildContext context) async {
+  final all = (await ShopRepo.products(activeOnly: true)).where((p) => p.tracksStock).toList();
+  if (!context.mounted) return;
+  if (all.isEmpty) {
+    toast(context, Loc.t('Add products first (protein, drinks…)', 'پہلے پروڈکٹس شامل کریں (پروٹین، ڈرنکس…)'));
+    await push(context, const ProductsScreen());
+    return;
+  }
+  var q = '';
+  final picked = await showGymSheet<Product>(
+    context,
+    title: Loc.t('Purchase — which product came?', 'خرید — کون سا مال آیا؟'),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) {
+        final s = q.trim().toLowerCase();
+        final list = s.isEmpty
+            ? all
+            : all.where((p) => p.name.toLowerCase().contains(s) || p.barcode == s || p.category.toLowerCase().contains(s)).toList();
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          TextField(
+            autofocus: true,
+            onChanged: (v) => setS(() => q = v),
+            decoration: ThemeManager.field(Loc.t('Search or scan barcode', 'تلاش کریں یا بارکوڈ'), icon: Icons.search),
+          ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.5),
+            child: ListView(shrinkWrap: true, children: [
+              for (final p in list)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.inventory_2_outlined, color: p.stock <= p.lowStock ? pal.red : pal.gold),
+                  title: Text(p.name, style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700)),
+                  subtitle: Text('${p.category} · ${Loc.t('in stock', 'اسٹاک')} ${p.stock.toStringAsFixed(p.stock == p.stock.roundToDouble() ? 0 : 1)}',
+                      style: TextStyle(color: pal.muted, fontSize: 12)),
+                  trailing: Icon(Icons.add_circle_outline, color: pal.gold),
+                  onTap: () => Navigator.pop(ctx, p),
+                ),
+              if (list.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(Loc.t('Not found — add it in Products & Stock', 'نہیں ملا — پروڈکٹس اور اسٹاک میں شامل کریں'),
+                      style: TextStyle(color: pal.muted)),
+                ),
+            ]),
+          ),
+        ]);
+      },
+    ),
+  );
+  if (picked == null || !context.mounted) return;
+  await showStockInSheet(context, picked);
+}
+
+
+/// Purchase return: supplier ko maal wapas (stock kam, khareed kam).
+Future<void> showPurchaseReturnSheet(BuildContext context, Product p) async {
+  final qty = TextEditingController();
+  final cost = TextEditingController(text: p.cost > 0 ? p.cost.toStringAsFixed(0) : '');
+  final note = TextEditingController();
+  final back = TextEditingController(text: '0');
+  Supplier? sup;
+  var cashBack = true;
+  var method = 'Cash';
+  var busy = false;
+  await showGymSheet<void>(
+    context,
+    title: Loc.t('Purchase return — ${p.name}', 'پرچیز ریٹرن — ${p.name}'),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setSheet) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text(Loc.t('In stock: ${Fmt.decimal(p.stock)}', 'اسٹاک میں: ${Fmt.decimal(p.stock)}'), style: TextStyle(color: pal.muted)),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(
+            child: TextField(
+              controller: qty,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: ThemeManager.field(Loc.t('Quantity back', 'واپس تعداد'), icon: Icons.remove_circle_outline),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: TextField(
+              controller: cost,
+              keyboardType: TextInputType.number,
+              decoration: ThemeManager.field(Loc.t('Cost per pc', 'فی پیس خرید'), icon: Icons.shopping_cart_outlined),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 10),
+        InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () async {
+            final x = await pickSupplier(ctx);
+            if (x != null) setSheet(() => sup = x);
+          },
+          child: InputDecorator(
+            decoration: ThemeManager.field(Loc.t('Supplier', 'سپلائر'), icon: Icons.local_shipping_outlined),
+            child: Text(sup?.name ?? Loc.t('Choose', 'چنیں'), style: TextStyle(color: sup == null ? pal.muted : pal.ink)),
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          value: cashBack,
+          onChanged: (v) => setSheet(() => cashBack = v),
+          title: Text(Loc.t('Supplier gave money back', 'سپلائر نے پیسے واپس دیے'), style: TextStyle(color: pal.ink)),
+          subtitle: Text(
+              cashBack
+                  ? Loc.t('Full amount received back.', 'پوری رقم واپس ملی۔')
+                  : Loc.t('Write what you got back — the rest is cut from what you owe him.', 'جتنا واپس ملا لکھیں — باقی اس کے ادھار سے کٹے گا۔'),
+              style: TextStyle(color: pal.muted, fontSize: 12)),
+        ),
+        if (!cashBack)
+          TextField(
+            controller: back,
+            keyboardType: TextInputType.number,
+            decoration: ThemeManager.field(Loc.t('Money received back', 'واپس ملی رقم'), icon: Icons.payments_outlined),
+          ),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, children: [
+          for (final m in paymentMethods) ChoiceChip(label: Text(m), selected: method == m, onSelected: (_) => setSheet(() => method = m)),
+        ]),
+        const SizedBox(height: 10),
+        TextField(controller: note, decoration: ThemeManager.field(Loc.t('Reason (expired, damaged…)', 'وجہ (ایکسپائر، خراب…)'), icon: Icons.edit_note)),
+        const SizedBox(height: 16),
+        GoldButton(
+          label: Loc.t('SAVE RETURN', 'ریٹرن محفوظ کریں'),
+          icon: Icons.assignment_return_outlined,
+          busy: busy,
+          onPressed: () async {
+            final q = double.tryParse(qty.text.trim()) ?? 0;
+            final c = double.tryParse(cost.text.trim()) ?? 0;
+            setSheet(() => busy = true);
+            try {
+              await ShopRepo.purchaseReturn(
+                productId: p.id,
+                qty: q,
+                cost: c,
+                supplier: sup?.name ?? '',
+                supplierId: sup?.id,
+                refund: cashBack ? null : Fmt.toDouble(back.text),
+                method: method,
+                note: note.text.trim(),
+              );
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (context.mounted) toast(context, Loc.t('Purchase return saved ✓', 'پرچیز ریٹرن محفوظ ✓'));
+            } catch (e) {
+              setSheet(() => busy = false);
+              if (ctx.mounted) toast(ctx, e is ArgumentError ? '${e.message}' : '$e');
+            }
+          },
+        ),
+      ]),
+    ),
+  );
+}
+
+/// Kisi bhi jagah se purchase return: product chunein phir sheet.
+Future<void> showPurchaseReturnPicker(BuildContext context) async {
+  final all = (await ShopRepo.products(activeOnly: true)).where((p) => p.tracksStock && p.stock > 0.0001).toList();
+  if (!context.mounted) return;
+  if (all.isEmpty) {
+    toast(context, Loc.t('No stock to return', 'واپس کرنے کو اسٹاک نہیں'));
+    return;
+  }
+  final picked = await showGymSheet<Product>(
+    context,
+    title: Loc.t('Purchase return — which product?', 'پرچیز ریٹرن — کون سی پروڈکٹ؟'),
+    builder: (ctx) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.6),
+      child: ListView(shrinkWrap: true, children: [
+        for (final p in all)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.inventory_2_outlined, color: pal.gold),
+            title: Text(p.name, style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700)),
+            subtitle: Text('${Loc.t('in stock', 'اسٹاک')} ${Fmt.decimal(p.stock)}', style: TextStyle(color: pal.muted, fontSize: 12)),
+            onTap: () => Navigator.pop(ctx, p),
+          ),
+      ]),
+    ),
+  );
+  if (picked == null || !context.mounted) return;
+  await showPurchaseReturnSheet(context, picked);
 }

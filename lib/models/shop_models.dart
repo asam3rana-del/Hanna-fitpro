@@ -183,6 +183,10 @@ class Sale {
   final String byUser;
   final String status; // done / void
   final int createdAt;
+
+  /// 'sale' ya 'return' (return = manfi raqam / qty, [refId] = asal bill).
+  final String kind;
+  final String? refId;
   final String memberName; // join
   final String memberCode;
   final String memberPhone;
@@ -202,12 +206,15 @@ class Sale {
     this.byUser = '',
     this.status = 'done',
     this.createdAt = 0,
+    this.kind = 'sale',
+    this.refId,
     this.memberName = '',
     this.memberCode = '',
     this.memberPhone = '',
   });
 
   bool get isVoid => status == 'void';
+  bool get isReturn => kind == 'return';
   double get credit => (total - paid) > 0.5 ? total - paid : 0;
   String get buyer => memberName.isNotEmpty ? memberName : (customerName.isNotEmpty ? customerName : 'Walk-in');
 
@@ -226,6 +233,8 @@ class Sale {
         byUser: mStr(m, 'by_user'),
         status: mStr(m, 'status').isEmpty ? 'done' : mStr(m, 'status'),
         createdAt: mInt(m, 'created_at'),
+        kind: mStr(m, 'kind').isEmpty ? 'sale' : mStr(m, 'kind'),
+        refId: mStrN(m, 'ref_id'),
         memberName: mStr(m, 'member_name'),
         memberCode: mStr(m, 'member_code'),
         memberPhone: mStr(m, 'member_phone'),

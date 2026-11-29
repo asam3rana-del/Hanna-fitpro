@@ -525,6 +525,7 @@ class DashboardStats {
   final double shopToday; // counter par aaj naqad
   final double shopMonth; // counter par is mahine naqad
   final double stockPurchasesMonth;
+  final double shopProfitMonth; // counter: farokht - bike maal ki khareed
   final int lowStock;
   final int expiringStock;
   final List<MemberSummary> birthdaysToday;
@@ -548,6 +549,7 @@ class DashboardStats {
     this.shopToday = 0,
     this.shopMonth = 0,
     this.stockPurchasesMonth = 0,
+    this.shopProfitMonth = 0,
     this.lowStock = 0,
     this.expiringStock = 0,
     this.birthdaysToday = const [],
@@ -559,7 +561,8 @@ class DashboardStats {
   double get todayCash => todayCollection + shopToday;
 
   /// Is mahine ka naqad munafa: fees + counter - kharche - maal ki khareed.
-  double get monthProfit => monthCollection + shopMonth - monthExpenses - stockPurchasesMonth;
+  /// Asal munafa (Reports wala hi formula): fees + counter ka munafa - kharche.
+  double get monthProfit => monthCollection + shopProfitMonth - monthExpenses;
 
   static Future<DashboardStats> load() async {
     final today = Fmt.today();
@@ -618,6 +621,7 @@ class DashboardStats {
       shopToday: await ShopRepo.cashBetween(todayYmd, todayYmd),
       shopMonth: await ShopRepo.cashBetween(monthStart, monthEnd),
       stockPurchasesMonth: await ShopRepo.purchaseTotal(monthStart, monthEnd),
+      shopProfitMonth: (await ShopRepo.stats(monthStart, monthEnd)).grossProfit,
       lowStock: low,
       expiringStock: exp,
       birthdaysToday: birthdays,

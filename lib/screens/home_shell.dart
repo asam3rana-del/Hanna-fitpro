@@ -10,6 +10,7 @@ import '../utils/loc.dart';
 import '../widgets/refresh.dart';
 import '../widgets/ui.dart';
 import 'checkin_screen.dart';
+import 'accounts_screen.dart';
 import 'audit_screen.dart';
 import 'cloud_setup_screen.dart';
 import 'dashboard_screen.dart';
@@ -25,6 +26,7 @@ import 'reports_screen.dart';
 import 'settings_screen.dart';
 import 'shop_sales_screen.dart';
 import 'shop_screen.dart';
+import 'suppliers_screen.dart';
 import 'products_screen.dart';
 import 'trainers_screen.dart';
 import 'users_screen.dart';
@@ -112,7 +114,7 @@ class _HomeShellState extends State<HomeShell> {
             indicatorColor: pal.goldSoft,
             surfaceTintColor: Colors.transparent,
             height: 66,
-            labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
+            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
             onDestinationSelected: (i) => HomeShell.tab.value = i,
             destinations: [
               for (final it in _items)
@@ -272,6 +274,14 @@ class MoreScreen extends StatelessWidget {
           pal.blue, pal.blueSoft, () => push(context, const EnquiriesScreen())),
       (Icons.notifications_active_outlined, Loc.t('Reminders', 'یاد دہانی'), Loc.t('Expiring · dues · birthdays · absent', 'ختم · بقایا · سالگرہ · غیر حاضر'),
           pal.amber, pal.amberSoft, () => push(context, const RemindersScreen())),
+      (Icons.storefront_outlined, Loc.t('Counter Sale', 'کاؤنٹر سیل'), Loc.t('Sell protein, drinks, accessories', 'پروٹین، ڈرنکس، ایکسیسریز بیچیں'),
+          pal.blue, pal.blueSoft, () => HomeShell.tab.value = 3),
+      if (Session.canManage)
+        (Icons.local_shipping_outlined, Loc.t('Purchase (Stock In)', 'خرید (مال آیا)'), Loc.t('New stock from supplier', 'سپلائر سے نیا مال'),
+            pal.green, pal.greenSoft, () => showPurchasePicker(context)),
+      if (Session.canManage)
+        (Icons.handshake_outlined, Loc.t('Suppliers', 'سپلائرز'), Loc.t('Credit purchases & payments', 'ادھار خرید اور ادائیگیاں'),
+            pal.red, pal.redSoft, () => push(context, const SuppliersScreen())),
       (Icons.inventory_2_outlined, Loc.t('Products & Stock', 'پروڈکٹس اور اسٹاک'), Loc.t('Purchase, expiry, low stock', 'خرید، ایکسپائری، کم اسٹاک'),
           pal.green, pal.greenSoft, () => push(context, const ProductsScreen())),
       (Icons.receipt_long_outlined, Loc.t('Counter Sales', 'کاؤنٹر سیل'), Loc.t('Bills, profit, best sellers', 'بل، منافع، زیادہ بکنے والی'),
@@ -283,6 +293,10 @@ class MoreScreen extends StatelessWidget {
       if (Session.canManage)
         (Icons.receipt_long_outlined, Loc.t('Expenses', 'اخراجات'), Loc.t('Rent, bills, salaries', 'کرایہ، بل، تنخواہ'),
             pal.red, pal.redSoft, () => push(context, const ExpensesScreen())),
+      if (Session.canManage)
+        (Icons.account_balance_wallet_outlined, Loc.t('Accounts', 'حساب کتاب'),
+            Loc.t('Daily summary · P&L · balance sheet · returns', 'روزانہ خلاصہ · نفع نقصان · بیلنس شیٹ · ریٹرن'),
+            pal.gold, pal.goldSoft, () => push(context, const AccountsScreen())),
       if (Session.canManage)
         (Icons.insights_outlined, Loc.t('Reports', 'رپورٹس'), Loc.t('Revenue, profit, trends', 'آمدنی، منافع، رجحان'),
             pal.green, pal.greenSoft, () => push(context, const ReportsScreen())),

@@ -186,6 +186,32 @@ class _ShopScreenState extends State<ShopScreen> with AutoRefresh {
               }));
 
     final body = Column(children: [
+      // Wazeh buttons (sirf icons se log dhoond nahi paate the).
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+        child: Row(children: [
+          if (Perm.canAdjustStock) ...[
+            FilledButton.icon(
+              onPressed: () => showPurchasePicker(context),
+              icon: const Icon(Icons.local_shipping_outlined),
+              label: Text(Loc.t('Purchase (stock in)', 'خرید (مال آیا)')),
+            ),
+            const SizedBox(width: 8),
+          ],
+          OutlinedButton.icon(
+            onPressed: () => push(context, const ShopSalesScreen()),
+            icon: const Icon(Icons.receipt_long_outlined),
+            label: Text(Loc.t('Sales history', 'سیل ہسٹری')),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton.icon(
+            onPressed: () => push(context, const ProductsScreen()),
+            icon: const Icon(Icons.inventory_2_outlined),
+            label: Text(Loc.t('Products & stock', 'پروڈکٹس اور اسٹاک')),
+          ),
+        ]),
+      ),
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
         child: TextField(
@@ -619,7 +645,9 @@ Future<void> showSaleReceipt(BuildContext context, Sale sale) async {
   if (!context.mounted) return;
   await showGymSheet<void>(
     context,
-    title: sale.isVoid ? Loc.t('Cancelled bill', 'منسوخ بل') : Loc.t('Bill saved ✓', 'بل محفوظ ✓'),
+    title: sale.isVoid
+        ? Loc.t('Cancelled bill', 'منسوخ بل')
+        : (sale.isReturn ? Loc.t('Return bill', 'ریٹرن بل') : Loc.t('Bill saved ✓', 'بل محفوظ ✓')),
     builder: (ctx) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       PCard(
         color: pal.cardAlt,
@@ -683,6 +711,17 @@ Future<void> showSaleReceipt(BuildContext context, Sale sale) async {
           ),
         ),
       ]),
+      if (!sale.isVoid && !sale.isReturn && Perm.canRefund) ...[
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: () async {
+            Navigator.pop(ctx);
+            await showSaleReturnSheet(context, sale);
+          },
+          icon: Icon(Icons.assignment_return_outlined, color: pal.gold),
+          label: Text(Loc.t('Return items (sale return)', 'مال واپس (سیل ریٹرن)')),
+        ),
+      ],
       if (!sale.isVoid && Perm.canVoidSale(sale.date)) ...[
         const SizedBox(height: 8),
         TextButton.icon(
@@ -694,8 +733,12 @@ Future<void> showSaleReceipt(BuildContext context, Sale sale) async {
               danger: true,
             );
             if (!ok) return;
-            await ShopRepo.voidSale(sale);
-            if (ctx.mounted) Navigator.pop(ctx);
+            try {
+              await ShopRepo.voidSale(sale);
+              if (ctx.mounted) Navigator.pop(ctx);
+            } catch (e) {
+              if (ctx.mounted) toast(ctx, e is ArgumentError ? '${e.message}' : '$e');
+            }
           },
           icon: Icon(Icons.block, color: pal.red),
           label: Text(Loc.t('Cancel bill', 'بل منسوخ کریں'), style: TextStyle(color: pal.red)),
@@ -703,5 +746,128 @@ Future<void> showSaleReceipt(BuildContext context, Sale sale) async {
       ],
       TextButton(onPressed: () => Navigator.pop(ctx), child: Text(Loc.t('Done', 'ٹھیک ہے'))),
     ]),
+  );
+}
+
+
+/// Sale return: kaun sa maal kitna wapas, naqad kitna lautaya, stock mein wapas ya kharab.
+Future<void> showSaleReturnSheet(BuildContext context, Sale sale) async {
+  final items = await ShopRepo.items(sale.id);
+  final done = await ShopRepo.returnedQty(sale.id);
+  if (!context.mounted) return;
+  final left = {for (final i in items) i.id: i.qty - (done[i.id] ?? 0)};
+  if (left.values.every((q) => q <= 0.0001)) {
+    toast(context, Loc.t('Everything on this bill is already returned', 'اس بل کا سارا مال واپس ہو چکا'));
+    return;
+  }
+  final factor = sale.subtotal > 0.009 ? sale.total / sale.subtotal : 1.0;
+  final qty = {for (final i in items) i.id: 0.0};
+  final refund = TextEditingController();
+  final reason = TextEditingController();
+  var method = sale.method;
+  var restock = true;
+  var busy = false;
+  var refundTouched = false;
+  double value() => items.fold<double>(0, (a, i) => a + (qty[i.id] ?? 0) * i.price * factor);
+  // Member ne udhaar par liya ho to pehle udhaar katta hai; naqad sirf jitna us ne diya tha.
+  double maxCash(double v) => sale.memberId == null ? v : v.clamp(0, sale.paid < 0 ? 0 : sale.paid).toDouble();
+  void change(String id, double q) {
+    qty[id] = q.clamp(0, left[id] ?? 0).toDouble();
+    if (!refundTouched) refund.text = maxCash(value()).toStringAsFixed(0);
+  }
+
+  await showGymSheet<void>(
+    context,
+    title: Loc.t('Sale return — ${sale.receiptNo}', 'سیل ریٹرن — ${sale.receiptNo}'),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) {
+        final v = value();
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (final i in items)
+            if ((left[i.id] ?? 0) > 0.0001)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(children: [
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(i.name, style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700)),
+                      Text('${Loc.t('sold', 'بکا')} ${Fmt.decimal(i.qty)} · ${Loc.t('can return', 'واپس ہو سکتا')} ${Fmt.decimal(left[i.id] ?? 0)}',
+                          style: TextStyle(color: pal.muted, fontSize: 12)),
+                    ]),
+                  ),
+                  IconButton(
+                    onPressed: (qty[i.id] ?? 0) <= 0 ? null : () => setS(() => change(i.id, (qty[i.id] ?? 0) - 1)),
+                    icon: Icon(Icons.remove_circle_outline, color: pal.muted),
+                  ),
+                  Text(Fmt.decimal(qty[i.id] ?? 0), style: TextStyle(color: pal.ink, fontWeight: FontWeight.w900, fontSize: 16)),
+                  IconButton(
+                    onPressed: (qty[i.id] ?? 0) >= (left[i.id] ?? 0) - 0.0001
+                        ? null
+                        : () => setS(() => change(i.id, (qty[i.id] ?? 0) + 1)),
+                    icon: Icon(Icons.add_circle_outline, color: pal.gold),
+                  ),
+                ]),
+              ),
+          const Divider(),
+          Text('${Loc.t('Return value', 'واپسی کی رقم')}: ${Fmt.money(v)}', style: TextStyle(color: pal.ink, fontWeight: FontWeight.w900, fontSize: 16)),
+          const SizedBox(height: 10),
+          TextField(
+            controller: refund,
+            enabled: sale.memberId != null,
+            keyboardType: TextInputType.number,
+            onChanged: (_) => refundTouched = true,
+            decoration: ThemeManager.field(Loc.t('Cash given back', 'نقد واپس دیا'), icon: Icons.payments_outlined),
+          ),
+          if (sale.memberId != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                  Loc.t('The rest (if any) is taken off the member\'s account.', 'باقی (اگر ہو) ممبر کے ادھار سے کٹ جائے گا۔'),
+                  style: TextStyle(color: pal.muted, fontSize: 12)),
+            ),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, children: [
+            for (final m in paymentMethods) ChoiceChip(label: Text(m), selected: method == m, onSelected: (_) => setS(() => method = m)),
+          ]),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: restock,
+            onChanged: (x) => setS(() => restock = x),
+            title: Text(Loc.t('Put back in stock', 'واپس اسٹاک میں'), style: TextStyle(color: pal.ink)),
+            subtitle: Text(Loc.t('Off = damaged / opened (stays a loss)', 'آف = خراب / کھلا ہوا (نقصان میں رہے گا)'),
+                style: TextStyle(color: pal.muted, fontSize: 12)),
+          ),
+          TextField(controller: reason, decoration: ThemeManager.field(Loc.t('Reason', 'وجہ'), icon: Icons.edit_note)),
+          const SizedBox(height: 14),
+          GoldButton(
+            label: Loc.t('SAVE RETURN', 'ریٹرن محفوظ کریں'),
+            icon: Icons.assignment_return_outlined,
+            busy: busy,
+            onPressed: v <= 0
+                ? null
+                : () async {
+                    setS(() => busy = true);
+                    try {
+                      final r = await ShopRepo.returnSale(
+                        sale,
+                        {for (final e in qty.entries) if (e.value > 0) e.key: e.value},
+                        refund: double.tryParse(refund.text.trim()) ?? 0,
+                        method: method,
+                        reason: reason.text.trim(),
+                        restock: restock,
+                      );
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      if (context.mounted) {
+                        toast(context, Loc.t('Return saved ✓ ${r.receiptNo}', 'ریٹرن محفوظ ✓ ${r.receiptNo}'));
+                      }
+                    } catch (e) {
+                      setS(() => busy = false);
+                      if (ctx.mounted) toast(ctx, e is ArgumentError ? '${e.message}' : '$e');
+                    }
+                  },
+          ),
+        ]);
+      },
+    ),
   );
 }
