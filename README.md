@@ -37,6 +37,7 @@ English / اردو, offline-first, aur **online sync (mobile + PC, multiple devi
   se 7 din pehle warning, 3 din mohlat, phir sirf license screen (data mehfooz, backup wahan se). Phone ki tareekh
   peeche karne se trial lamba nahi hota. Key banane ka page aur private key repo mein NAHI hain.
 - **Staff logins** — Owner / Manager / Reception roles, fingerprint login + app lock.
+- **App update** — naya version aaye to app khud batati hai; mobile par 1 tap, PC par khud install (docs/UPDATES.md).
 - **Backup** — roz khud-kaar backup (7 din), Export / Restore file.
 - **Online sync** — Firebase Firestore; har phone / PC par same Gym Code => sab devices par ek hi data. Internet na ho
   to bhi poori app chalti hai; net aate hi khud sync.

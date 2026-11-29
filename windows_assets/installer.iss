@@ -41,7 +41,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 ; Chalti app band karwa kar update kare (DB file lock na rahe).
-CloseApplications=yes
+CloseApplications=force
 RestartApplications=no
 
 [Languages]
@@ -60,3 +60,5 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Hanna Fitness abhi kholein"; Flags: nowait postinstall skipifsilent
+; App ke andar se update (chup chaap /VERYSILENT): install ke baad app khud dobara khule.
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent

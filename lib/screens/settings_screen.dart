@@ -15,6 +15,7 @@ import '../services/crash_handler.dart';
 import '../services/license_service.dart';
 import '../services/photo_service.dart';
 import '../services/session.dart';
+import '../services/update_service.dart';
 import '../sync/gym_sync.dart';
 import '../theme/theme_manager.dart';
 import '../utils/fmt.dart';
@@ -432,6 +433,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   return _tile(icon, title, '$sub\n${Loc.t('Device ID', 'ڈیوائس آئی ڈی')}: ${LicenseService.deviceId}',
                       color: color, onTap: () => push(context, const LicenseScreen()));
                 },
+              ),
+            ),
+            SectionTitle(Loc.t('App update', 'ایپ اپڈیٹ')),
+            PCard(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: _tile(
+                Icons.system_update,
+                Loc.t('Check for update', 'اپڈیٹ چیک کریں'),
+                UpdateService.currentBuild > 0
+                    ? Loc.t('This app: build ${UpdateService.currentBuild}', 'یہ ایپ: build ${UpdateService.currentBuild}')
+                    : Loc.t('Get the newest version', 'نیا ورژن حاصل کریں'),
+                onTap: () => UpdateService.checkNow(context),
               ),
             ),
             SectionTitle(Loc.t('About', 'تعارف')),

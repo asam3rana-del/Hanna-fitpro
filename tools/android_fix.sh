@@ -54,6 +54,11 @@ grep -q 'android:label="Hanna Fitness"' "$MANIFEST" || { echo "ERROR: app label 
 if ! grep -q "READ_CONTACTS" "$MANIFEST"; then
   sed -i '0,/<manifest[^>]*>/s//&\n    <uses-permission android:name="android.permission.READ_CONTACTS" \/>/' "$MANIFEST"
 fi
+# App ke andar se update (lib/services/update_service.dart): APK installer kholne ki ijazat.
+if ! grep -q "REQUEST_INSTALL_PACKAGES" "$MANIFEST"; then
+  sed -i '0,/<manifest[^>]*>/s//&\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" \/>/' "$MANIFEST"
+fi
+grep -q "REQUEST_INSTALL_PACKAGES" "$MANIFEST" || { echo "ERROR: REQUEST_INSTALL_PACKAGES not added"; exit 1; }
 grep -n "uses-permission" "$MANIFEST"
 
 # --- R8 rules file (build.gradle isay parhta hai; abhi koi khaas rule nahi chahiye). ---

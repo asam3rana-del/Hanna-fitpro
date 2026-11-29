@@ -4,6 +4,7 @@ import '../app_info.dart';
 import '../db/user_repository.dart';
 import '../services/license_service.dart';
 import '../services/session.dart';
+import '../services/update_service.dart';
 import '../sync/gym_sync.dart';
 import '../utils/loc.dart';
 import '../widgets/refresh.dart';
@@ -43,6 +44,12 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     HomeShell.tab.value = 0;
+    // Naya update? (6 ghante mein ek dafa, chup chaap; internet na ho to kuch nahi.)
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future.delayed(const Duration(seconds: 3), () {
+        if (mounted) UpdateService.checkOnStart(context);
+      });
+    });
   }
 
   List<(IconData, IconData, String)> get _items => [
