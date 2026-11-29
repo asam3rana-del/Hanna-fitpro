@@ -53,6 +53,21 @@ class Messaging {
         .replaceAll('{dues}', dues);
   }
 
+  /// Salgirah mubarak.
+  static String birthdayText(MemberSummary s) =>
+      'Happy Birthday ${s.member.name}! 🎂🎉\n'
+      'The whole ${GymSettings.gymName} family wishes you a healthy, strong and happy year ahead.\n'
+      'Keep training hard! 💪\n'
+      '— ${GymSettings.gymName}';
+
+  /// Kai din se nahi aaye — wapas bulao.
+  static String absentText(MemberSummary s) =>
+      'Assalam o Alaikum ${s.member.name}!\n'
+      'We have missed you at ${GymSettings.gymName}. Consistency is the key to results — '
+      'come back today and continue your training. 💪\n'
+      '${s.endDate == null ? '' : 'Your membership is active till ${Fmt.date(s.endDate)}.\n'}'
+      '— ${GymSettings.gymName}';
+
   /// Sirf baqaya ka reminder.
   static String duesText(MemberSummary s) =>
       'Assalam o Alaikum ${s.member.name}!\n'

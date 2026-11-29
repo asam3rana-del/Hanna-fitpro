@@ -11,6 +11,7 @@ import '../widgets/ui.dart';
 import 'checkin_screen.dart';
 import 'cloud_setup_screen.dart';
 import 'dashboard_screen.dart';
+import 'enquiries_screen.dart';
 import 'expenses_screen.dart';
 import 'license_screen.dart';
 import 'login_screen.dart';
@@ -259,7 +260,9 @@ class MoreScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tiles = <(IconData, String, String, Color, Color, VoidCallback)>[
-      (Icons.notifications_active_outlined, Loc.t('Reminders', 'یاد دہانی'), Loc.t('Expiring · expired · dues', 'ختم ہونے والے · بقایا'),
+      (Icons.contact_phone_outlined, Loc.t('Enquiries', 'انکوائریاں'), Loc.t('Leads, follow-ups, convert to member', 'نئے لوگ، رابطہ، ممبر بنائیں'),
+          pal.blue, pal.blueSoft, () => push(context, const EnquiriesScreen())),
+      (Icons.notifications_active_outlined, Loc.t('Reminders', 'یاد دہانی'), Loc.t('Expiring · dues · birthdays · absent', 'ختم · بقایا · سالگرہ · غیر حاضر'),
           pal.amber, pal.amberSoft, () => push(context, const RemindersScreen())),
       (Icons.inventory_2_outlined, Loc.t('Products & Stock', 'پروڈکٹس اور اسٹاک'), Loc.t('Purchase, expiry, low stock', 'خرید، ایکسپائری، کم اسٹاک'),
           pal.green, pal.greenSoft, () => push(context, const ProductsScreen())),

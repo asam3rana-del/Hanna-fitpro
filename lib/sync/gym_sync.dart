@@ -9,6 +9,7 @@ import 'package:sqflite/sqflite.dart' as sql;
 
 import '../db/gym_db.dart';
 import '../db/user_repository.dart';
+import '../services/photo_service.dart';
 import '../utils/loc.dart';
 import 'cloud_config_store.dart';
 
@@ -129,9 +130,14 @@ class GymSync {
         pushed += await _push(root, t);
       }
       var pulled = 0;
+      var membersPulled = 0;
       for (final t in GymDb.syncTables) {
-        pulled += await _pull(root, code, t);
+        final n = await _pull(root, code, t);
+        pulled += n;
+        if (t == 'members') membersPulled = n;
       }
+      // Doosre device ne member ki tasveer badli ho to purani cache na dikhe.
+      if (membersPulled > 0) PhotoService.clearAll();
       if (pulled > 0) {
         await GymSettings.load();
         GymDb.instance.notifyChanged(local: false);

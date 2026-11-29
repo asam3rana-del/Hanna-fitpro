@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../db/gym_repo.dart';
+import '../db/shop_repo.dart';
+import '../db/user_repository.dart';
 import '../models/models.dart';
 import '../services/backup_service.dart';
 import '../services/session.dart';
@@ -117,6 +121,11 @@ class _PaymentsScreenState extends State<PaymentsScreen> with AutoRefresh {
         Loc.t('Fees', 'فیس'),
         subtitle: from == to ? Fmt.dateOf(from) : '${Fmt.dateOf(from)} – ${Fmt.dateOf(to)}',
         actions: [
+          IconButton(
+            tooltip: Loc.t('Day close / cash summary', 'دن کا حساب'),
+            onPressed: () => showDayClose(context, from, to),
+            icon: Icon(Icons.summarize_outlined, color: pal.gold),
+          ),
           if (Session.canManage)
             IconButton(
               tooltip: Loc.t('Export CSV', 'CSV ایکسپورٹ'),
@@ -216,4 +225,86 @@ class _PaymentsScreenState extends State<PaymentsScreen> with AutoRefresh {
       ),
     );
   }
+}
+
+/// Din (ya muddat) ka naqad hisaab: fees + counter (tareeqe ke hisaab se) - kharche - maal ki khareed.
+Future<void> showDayClose(BuildContext context, DateTime from, DateTime to) async {
+  final f = Fmt.ymd(from), t = Fmt.ymd(to);
+  final pays = await PaymentRepo.between(f, t);
+  final fees = <String, double>{};
+  for (final p in pays) {
+    fees[p.method] = (fees[p.method] ?? 0) + p.amount;
+  }
+  final shop = await ShopRepo.cashByMethod(f, t);
+  final expenses = await ExpenseRepo.total(f, t);
+  final stock = await ShopRepo.purchaseTotal(f, t);
+  final feesTotal = fees.values.fold<double>(0, (a, b) => a + b);
+  final shopTotal = shop.values.fold<double>(0, (a, b) => a + b);
+  final byMethod = <String, double>{};
+  for (final e in [...fees.entries, ...shop.entries]) {
+    byMethod[e.key] = (byMethod[e.key] ?? 0) + e.value;
+  }
+  final net = feesTotal + shopTotal - expenses - stock;
+  final period = f == t ? Fmt.date(f) : '${Fmt.date(f)} – ${Fmt.date(t)}';
+  final text = StringBuffer()
+    ..writeln('*${GymSettings.gymName}* — Cash summary')
+    ..writeln(period)
+    ..writeln()
+    ..writeln('Fees: ${Fmt.money(feesTotal)} (${pays.length} receipts)')
+    ..writeln('Counter: ${Fmt.money(shopTotal)}')
+    ..writeln('Expenses: -${Fmt.money(expenses)}')
+    ..writeln('Stock bought: -${Fmt.money(stock)}')
+    ..writeln('*Net: ${Fmt.money(net)}*')
+    ..writeln();
+  for (final e in byMethod.entries) {
+    text.writeln('${e.key}: ${Fmt.money(e.value)}');
+  }
+  text.write('By: ${Session.displayName}');
+  if (!context.mounted) return;
+  Widget line(String k, String v, {Color? color, bool bold = false}) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(children: [
+          Expanded(child: Text(k, style: TextStyle(color: pal.muted))),
+          Text(v, style: TextStyle(color: color ?? pal.ink, fontWeight: bold ? FontWeight.w900 : FontWeight.w700)),
+        ]),
+      );
+  await showGymSheet<void>(
+    context,
+    title: Loc.t('Cash summary · $period', 'نقد حساب · $period'),
+    builder: (ctx) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      PCard(
+        color: pal.cardAlt,
+        child: Column(children: [
+          line(Loc.t('Fees collected', 'فیس وصولی'), Fmt.money(feesTotal), color: pal.green),
+          line(Loc.t('Counter cash', 'کاؤنٹر نقد'), Fmt.money(shopTotal), color: pal.green),
+          line(Loc.t('Expenses', 'اخراجات'), '-${Fmt.money(expenses)}', color: pal.red),
+          line(Loc.t('Stock bought', 'اسٹاک خرید'), '-${Fmt.money(stock)}', color: pal.red),
+          Divider(color: pal.border),
+          line(Loc.t('Net cash', 'خالص نقد'), Fmt.money(net), bold: true),
+        ]),
+      ),
+      if (byMethod.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        Text(Loc.t('Received by method (count your drawer / wallets)', 'طریقے کے حساب سے (دراز / والٹ گن لیں)'),
+            style: TextStyle(color: pal.muted, fontSize: 12.5)),
+        const SizedBox(height: 6),
+        PCard(child: Column(children: [for (final e in byMethod.entries) line(e.key, Fmt.money(e.value))])),
+      ],
+      const SizedBox(height: 16),
+      FilledButton.icon(
+        onPressed: () => Share.share(text.toString(), subject: 'Cash summary $period'),
+        icon: const Icon(Icons.share),
+        label: Text(Loc.t('Share (WhatsApp / SMS)', 'شیئر کریں (واٹس ایپ / SMS)')),
+      ),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: () async {
+          await Clipboard.setData(ClipboardData(text: text.toString()));
+          if (ctx.mounted) toast(ctx, Loc.t('Copied', 'کاپی ہو گیا'));
+        },
+        icon: Icon(Icons.copy, color: pal.gold),
+        label: Text(Loc.t('Copy', 'کاپی')),
+      ),
+    ]),
+  );
 }

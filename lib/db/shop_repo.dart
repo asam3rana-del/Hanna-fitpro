@@ -333,6 +333,15 @@ class ShopRepo {
     );
   }
 
+  /// Counter ka naqad tareeqe ke hisaab se (din ka hisaab / day close).
+  static Future<Map<String, double>> cashByMethod(String fromYmd, String toYmd) async {
+    final r = await _db.rows(
+      "SELECT method AS k, SUM(paid) AS v FROM sales WHERE deleted = 0 AND status != 'void' AND date >= ? AND date <= ? GROUP BY method",
+      [fromYmd, toYmd],
+    );
+    return {for (final row in r) (mStr(row, 'k').isEmpty ? 'Cash' : mStr(row, 'k')): mDbl(row, 'v')};
+  }
+
   /// Naqad wasooli (dashboard / reports): counter par us din jo paisa aaya.
   static Future<double> cashBetween(String fromYmd, String toYmd) => _db.sum(
         "SELECT COALESCE(SUM(paid), 0) FROM sales WHERE deleted = 0 AND status != 'void' AND date >= ? AND date <= ?",

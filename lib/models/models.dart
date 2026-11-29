@@ -117,6 +117,36 @@ class MemberSummary {
 
   int get daysLeft => Fmt.daysLeft(endDate);
 
+  /// Aakhri haazri ko kitne din guzre (kabhi nahi aaya => null).
+  int? daysSinceVisit(DateTime today) {
+    final v = Fmt.parseYmd(lastVisit);
+    return v == null ? null : today.difference(v).inDays;
+  }
+
+  /// Aaj (ya [today]) se [within] din ke andar salgirah? Wapas: kitne din baad (0 = aaj), warna null.
+  int? birthdayIn(DateTime today, {int within = 0}) {
+    final d = Fmt.parseYmd(member.dob);
+    if (d == null) return null;
+    for (var i = 0; i <= within; i++) {
+      final day = today.add(Duration(days: i));
+      if (day.month == d.month && day.day == d.day) return i;
+    }
+    return null;
+  }
+
+  /// Membership chal rahi hai magar [days] din se nahi aaya (ya kabhi nahi aaya).
+  bool isAbsent(DateTime today, int days, int reminderDays) {
+    final st = stateFor(reminderDays);
+    if (st != MemberState.active && st != MemberState.expiring) return false;
+    final since = daysSinceVisit(today);
+    if (since == null) {
+      // Kabhi nahi aaya: tab hi ginein jab join kiye bhi [days] din ho chuke hon.
+      final j = Fmt.parseYmd(member.joinedOn);
+      return j != null && today.difference(j).inDays >= days;
+    }
+    return since >= days;
+  }
+
   MemberState stateFor(int reminderDays) {
     if (member.status == 'inactive') return MemberState.inactive;
     if (endDate == null) return MemberState.none;
@@ -474,4 +504,91 @@ class AppUser {
         role: mStr(m, 'role').isEmpty ? 'reception' : mStr(m, 'role'),
         active: mBool(m, 'active'),
       );
+}
+
+/// Naya ane wala (lead / enquiry): poochne aaya, abhi member nahi bana.
+class Enquiry {
+  final String id;
+  final String name;
+  final String phone;
+  final String gender;
+  final String interest;
+  final String source; // walk-in / facebook / instagram / referral / banner / other
+  final String note;
+  final String? followUp; // yyyy-MM-dd
+  final String status; // new / contacted / joined / lost
+  final String? memberId;
+  final int createdAt;
+
+  const Enquiry({
+    required this.id,
+    required this.name,
+    this.phone = '',
+    this.gender = '',
+    this.interest = '',
+    this.source = 'walk-in',
+    this.note = '',
+    this.followUp,
+    this.status = 'new',
+    this.memberId,
+    this.createdAt = 0,
+  });
+
+  bool get open => status == 'new' || status == 'contacted';
+
+  factory Enquiry.fromMap(Map<String, Object?> m) => Enquiry(
+        id: mStr(m, 'id'),
+        name: mStr(m, 'name'),
+        phone: mStr(m, 'phone'),
+        gender: mStr(m, 'gender'),
+        interest: mStr(m, 'interest'),
+        source: mStr(m, 'source').isEmpty ? 'walk-in' : mStr(m, 'source'),
+        note: mStr(m, 'note'),
+        followUp: mStrN(m, 'follow_up'),
+        status: mStr(m, 'status').isEmpty ? 'new' : mStr(m, 'status'),
+        memberId: mStrN(m, 'member_id'),
+        createdAt: mInt(m, 'created_at'),
+      );
+
+  Map<String, Object?> toMap() => {
+        'name': name,
+        'phone': phone,
+        'gender': gender,
+        'interest': interest,
+        'source': source,
+        'note': note,
+        'follow_up': followUp,
+        'status': status,
+        'member_id': memberId,
+      };
+}
+
+/// Member ka workout / diet plan (WhatsApp / print par bhejne ke liye).
+class MemberNote {
+  final String id;
+  final String memberId;
+  final String kind; // workout / diet
+  final String title;
+  final String body;
+  final String date;
+
+  const MemberNote({
+    required this.id,
+    required this.memberId,
+    required this.kind,
+    this.title = '',
+    this.body = '',
+    required this.date,
+  });
+
+  factory MemberNote.fromMap(Map<String, Object?> m) => MemberNote(
+        id: mStr(m, 'id'),
+        memberId: mStr(m, 'member_id'),
+        kind: mStr(m, 'kind').isEmpty ? 'workout' : mStr(m, 'kind'),
+        title: mStr(m, 'title'),
+        body: mStr(m, 'body'),
+        date: mStr(m, 'date'),
+      );
+
+  Map<String, Object?> toMap() => {'member_id': memberId, 'kind': kind, 'title': title, 'body': body, 'date': date};
 }

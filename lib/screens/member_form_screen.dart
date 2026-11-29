@@ -18,7 +18,20 @@ import 'member_profile_screen.dart';
 /// Naya member / member ki tafseel badlo.
 class MemberFormScreen extends StatefulWidget {
   final Member? member;
-  const MemberFormScreen({super.key, this.member});
+
+  /// Enquiry se member banate waqt pehle se bhara naam / phone / jins.
+  final String? prefillName;
+  final String? prefillPhone;
+  final String? prefillGender;
+  final String? enquiryId;
+  const MemberFormScreen({
+    super.key,
+    this.member,
+    this.prefillName,
+    this.prefillPhone,
+    this.prefillGender,
+    this.enquiryId,
+  });
 
   @override
   State<MemberFormScreen> createState() => _MemberFormScreenState();
@@ -76,6 +89,10 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
       _joined = Fmt.parseYmd(m.joinedOn) ?? Fmt.today();
       _dob = Fmt.parseYmd(m.dob);
     } else {
+      _name.text = widget.prefillName ?? '';
+      _phone.text = widget.prefillPhone ?? '';
+      final g = widget.prefillGender ?? '';
+      if (g == 'male' || g == 'female' || g == 'other') _gender = g;
       MemberRepo.nextCode().then((c) {
         if (mounted && _code.text.isEmpty) setState(() => _code.text = c);
       });
@@ -166,6 +183,8 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
       if (mounted) Navigator.pop(context, true);
     } else {
       final id = await MemberRepo.create(m, photo: _photoB64);
+      final enq = widget.enquiryId;
+      if (enq != null) await EnquiryRepo.markJoined(enq, id);
       if (!mounted) return;
       Navigator.of(context).pushReplacement(MaterialPageRoute(
         builder: (_) => MemberProfileScreen(memberId: id, openNewMembership: true),

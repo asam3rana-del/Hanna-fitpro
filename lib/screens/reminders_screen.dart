@@ -53,6 +53,18 @@ class _RemindersScreenState extends State<RemindersScreen> with AutoRefresh {
       case 2:
         final l = all.where((s) => s.dues > 0.5).toList()..sort((a, b) => b.dues.compareTo(a.dues));
         return l;
+      case 3:
+        // Aaj se 7 din tak ki salgirah.
+        final t = Fmt.today();
+        final l = all.where((s) => s.birthdayIn(t, within: 7) != null).toList()
+          ..sort((a, b) => (a.birthdayIn(t, within: 7) ?? 99).compareTo(b.birthdayIn(t, within: 7) ?? 99));
+        return l;
+      case 4:
+        // Membership chal rahi magar kai din se nahi aaye — inhein wapas bulao (warna chhor jaate hain).
+        final t = Fmt.today();
+        final l = all.where((s) => s.isAbsent(t, GymSettings.absentDays, rd)).toList()
+          ..sort((a, b) => (b.daysSinceVisit(t) ?? 9999).compareTo(a.daysSinceVisit(t) ?? 9999));
+        return l;
       default:
         final l = all.where((s) => s.stateFor(rd) == MemberState.expiring).toList()
           ..sort((a, b) => a.daysLeft.compareTo(b.daysLeft));
@@ -60,8 +72,29 @@ class _RemindersScreenState extends State<RemindersScreen> with AutoRefresh {
     }
   }
 
+  String _subtitle(MemberSummary s) {
+    final t = Fmt.today();
+    switch (_tab) {
+      case 2:
+        return '${s.member.code} · ${Loc.t('Due', 'بقایا')} ${Fmt.money(s.dues)}';
+      case 3:
+        final d = s.birthdayIn(t, within: 7) ?? 0;
+        return '${s.member.code} · ${d == 0 ? Loc.t('Birthday today!', 'آج سالگرہ!') : Loc.t('in $d days', '$d دن بعد')}';
+      case 4:
+        final d = s.daysSinceVisit(t);
+        return '${s.member.code} · ${d == null ? Loc.t('Never visited', 'کبھی نہیں آئے') : Loc.t('Last visit $d days ago', 'آخری حاضری $d دن پہلے')}';
+      default:
+        return '${s.member.code} · ${s.planName ?? ''} · ${Fmt.date(s.endDate)}';
+    }
+  }
+
   Future<void> _send(MemberSummary s) async {
-    final text = _tab == 2 ? Messaging.duesText(s) : Messaging.reminderText(s);
+    final text = switch (_tab) {
+      2 => Messaging.duesText(s),
+      3 => Messaging.birthdayText(s),
+      4 => Messaging.absentText(s),
+      _ => Messaging.reminderText(s),
+    };
     await Messaging.whatsApp(context, s.member.phone, text);
     if (mounted) setState(() => _sent.add('${_tab}_${s.member.id}'));
   }
@@ -85,6 +118,8 @@ class _RemindersScreenState extends State<RemindersScreen> with AutoRefresh {
                   (0, Loc.t('Expiring ($rd days)', 'ختم ہونے والی ($rd دن)')),
                   (1, Loc.t('Expired', 'ختم شدہ')),
                   (2, Loc.t('Dues', 'بقایا')),
+                  (3, Loc.t('Birthdays 🎂', 'سالگرہ 🎂')),
+                  (4, Loc.t('Absent ${GymSettings.absentDays}+ days', '${GymSettings.absentDays}+ دن غیر حاضر')),
                 ],
                 value: _tab,
                 onChanged: (v) => setState(() => _tab = v),
@@ -112,22 +147,20 @@ class _RemindersScreenState extends State<RemindersScreen> with AutoRefresh {
                                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                     Text(s.member.name, style: TextStyle(color: pal.ink, fontWeight: FontWeight.w800)),
                                     Text(
-                                      _tab == 2
-                                          ? '${s.member.code} · ${Loc.t('Due', 'بقایا')} ${Fmt.money(s.dues)}'
-                                          : '${s.member.code} · ${s.planName ?? ''} · ${Fmt.date(s.endDate)}',
+                                      _subtitle(s),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(color: pal.muted, fontSize: 12),
                                     ),
                                     const SizedBox(height: 6),
                                     Wrap(spacing: 6, children: [
-                                      if (_tab != 2) StatePill(s),
+                                      if (_tab < 2) StatePill(s),
                                       if (sent) Pill(Loc.t('Sent', 'بھیج دیا'), color: pal.green, soft: pal.greenSoft, icon: Icons.done_all),
                                       if (s.member.phone.isEmpty) Pill(Loc.t('No phone', 'فون نہیں'), color: pal.red, soft: pal.redSoft),
                                     ]),
                                   ]),
                                 ),
-                                if (_tab != 2)
+                                if (_tab < 2)
                                   IconButton(
                                     tooltip: Loc.t('Renew', 'تجدید'),
                                     icon: Icon(Icons.workspace_premium_outlined, color: pal.gold),

@@ -81,6 +81,35 @@ class _CheckInScreenState extends State<CheckInScreen> with AutoRefresh {
   }
 
   Future<void> _mark(MemberSummary s) async {
+    // Expired / bina plan / inactive member andar aa raha ho to pehle poochein (Settings se band ho sakta hai).
+    final today = await AttendanceRepo.todayFor(s.member.id);
+    final checkingIn = today == null || today.checkOut != null;
+    final st = s.stateFor(GymSettings.reminderDays);
+    if (checkingIn && GymSettings.guardCheckin &&
+        (st == MemberState.expired || st == MemberState.none || st == MemberState.inactive)) {
+      if (!mounted) return;
+      final ok = await confirm(
+        context,
+        st == MemberState.expired
+            ? Loc.t('Membership expired', 'ممبرشپ ختم ہو چکی')
+            : (st == MemberState.inactive ? Loc.t('Inactive member', 'غیر فعال ممبر') : Loc.t('No membership', 'کوئی ممبرشپ نہیں')),
+        st == MemberState.expired
+            ? Loc.t('${s.member.name}\'s membership ended on ${Fmt.date(s.endDate)}. Allow entry anyway?',
+                '${s.member.name} کی ممبرشپ ${Fmt.date(s.endDate)} کو ختم ہو گئی۔ پھر بھی اندر آنے دیں؟')
+            : Loc.t('${s.member.name} has no active plan. Allow entry anyway?', '${s.member.name} کا کوئی پلان نہیں۔ پھر بھی اندر آنے دیں؟'),
+        yes: Loc.t('Allow', 'اجازت دیں'),
+      );
+      if (!ok) {
+        if (mounted) {
+          setState(() {
+            _results = [];
+            _input.clear();
+          });
+          _focus.requestFocus();
+        }
+        return;
+      }
+    }
     final inNow = await AttendanceRepo.toggle(s.member.id);
     _clearTimer?.cancel();
     if (!mounted) return;

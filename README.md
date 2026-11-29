@@ -13,7 +13,12 @@ English / اردو, offline-first, aur **online sync (mobile + PC, multiple devi
 - **Check-in** — Member ID / naam / phone likhein ya **QR member card** scan karein (USB / Bluetooth scanner); check-out;
   expired / baqaya par foran warning + Renew.
 - **Member ID card** — ATM card size PDF, photo + QR code.
-- **Reminders** — expiring / expired / dues ki list, ek tap par tayyar WhatsApp message (Settings se message badlein).
+- **Reminders** — expiring / expired / dues / **salgirah (7 din)** / **ghair-haazir** (X din se nahi aaya, Settings se) ki list,
+  ek tap par tayyar WhatsApp message (Settings se message badlein). Dashboard par aaj ke kaam ke cards.
+- **Enquiries / Leads** — walk-in, Facebook, Instagram, referral; follow-up tareekh, WhatsApp follow-up, "Member banao"
+  (form khud bhar jata hai), mahine ki report mein conversion %.
+- **Workout & diet plan** — member profile mein templates se plan, print / WhatsApp.
+- **Check-in guard** — expired / bina plan / inactive member par tasdeeq (Settings se on/off).
 - **Counter / Shop** — protein, mass gainer, creatine, drinks, shakes, accessories, apparel, services (locker, steam,
   diet plan) aur combo deals. Tez bill (tiles / search / **barcode scanner**), **scoop / serving sale** (dabba khol kar
   shake), discount, Cash / JazzCash / Easypaisa, **member ke account mein udhaar** (fees ke baqaye ke saath), bill print /
@@ -21,9 +26,11 @@ English / اردو, offline-first, aur **online sync (mobile + PC, multiple devi
 - **Stock** — maal aaya (purchase: qty, khareed qeemat, supplier, **expiry date**), stock adjust, kam-stock aur
   expiry alerts (FIFO), stock ki mallyat, har product ki history. Stock harkat se ginta hai — kai devices par bhi kabhi ghalat nahi.
 - **Counter reports** — aaj / hafta / mahina sale, naqad vs udhaar, munafa, best sellers, CSV.
-- **Trainers** — salary, PT commission %, assigned members.
+- **Trainers** — salary, PT commission %, assigned members; **Pay** button se salary / commission seedha kharchon mein.
+- **Din band (Day close)** — Fees screen par: fees method-wise + counter naqad − kharche − khareed = galle mein kitna, share / copy.
 - **Expenses** — rent, bijli, salaries, equipment… mahine ke hisaab se.
 - **Reports** — fees + counter aamdani, kharche + stock khareed, net profit, 6 mahine ka chart, counter munafa, plan / payment method / expense breakdown.
+- **Advance** — member ne zyada diya ho to profile par "Advance" dikhta hai.
 - **Body progress** — weight, body fat, chest, waist, arms, thigh, BMI.
 - **License** — 14 din muft trial; phir Hanna Solutions ki license key (Monthly / 3 / 6 Months / Yearly / Lifetime),
   har device ki apni **Device ID** par. Offline chalta hai (Ed25519 signature — naqli key nahi ban sakti), khatam hone
@@ -48,9 +55,10 @@ App ID: `com.hannasolutions.fitness` (Hanna POS ke saath alag install hoti hai).
 ## Online sync setup (ek dafa)
 1. console.firebase.google.com par naya project.
 2. **Firestore Database** > Create > **Rules** mein `firebase/firestore.rules` paste > Publish.
+   (Naye version mein rules badle hain — purana project ho to bhi dobara paste kar ke **Publish** karein.)
 3. **Authentication** > Sign-in method > **Anonymous** ON.
 4. Project settings > Android app add karein (`com.hannasolutions.fitness`) > `google-services.json` download.
-5. App mein: More > Settings > **Cloud sync setup** > JSON paste > **Gym Code** (maslan `GYM-BHIKHI`) > Save & Sync.
+5. App mein: More > Settings > **Cloud sync setup** > JSON paste > **Gym Code** (mazboot code ke liye 🎲 button: `GYM-XXXX-XXXX`) > Save & Sync.
 6. Doosre phone / PC par: pehli screen par **"Join an existing gym"** > wahi JSON + wahi Gym Code.
 
 ## Folder

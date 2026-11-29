@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../db/gym_repo.dart';
 import '../db/shop_repo.dart';
+import '../db/user_repository.dart';
 import '../models/models.dart';
 import '../models/shop_models.dart';
 import '../services/messaging.dart';
@@ -35,6 +36,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
   List<Attendance> _att = [];
   List<Measurement> _meas = [];
   List<Sale> _sales = [];
+  List<MemberNote> _notes = [];
   List<Trainer> _trainers = [];
   bool _inGym = false;
   int _tab = 0;
@@ -66,6 +68,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
     final today = await AttendanceRepo.todayFor(widget.memberId);
     final trainers = await TrainerRepo.all();
     final sales = await ShopRepo.salesForMember(widget.memberId);
+    final notes = await NoteRepo.forMember(widget.memberId);
     if (!mounted) return;
     setState(() {
       _s = s;
@@ -75,6 +78,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
       _meas = meas;
       _trainers = trainers;
       _sales = sales;
+      _notes = notes;
       _inGym = today != null && today.checkOut == null;
     });
   }
@@ -167,6 +171,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
       3 => _attendance(),
       4 => _progress(s),
       5 => _shop(),
+      6 => _plans(s),
       _ => _overview(s),
     };
     return Scaffold(
@@ -211,6 +216,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
                 (3, '${Loc.t('Attendance', 'حاضری')} ${_att.length}'),
                 (4, '${Loc.t('Progress', 'پیش رفت')} ${_meas.length}'),
                 (5, '${Loc.t('Counter', 'کاؤنٹر')} ${_sales.length}'),
+                (6, '${Loc.t('Workout & diet', 'ورزش اور خوراک')} ${_notes.length}'),
               ],
               value: _tab,
               onChanged: (v) => setState(() => _tab = v),
@@ -249,7 +255,11 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
           Row(children: [
             _heroStat(Loc.t('Plan', 'پلان'), s.planName ?? '-'),
             _heroStat(Loc.t('Valid till', 'آخری تاریخ'), Fmt.date(s.endDate)),
-            _heroStat(Loc.t('Balance', 'بقایا'), s.dues > 0.5 ? Fmt.money(s.dues) : Loc.t('Clear', 'صاف'),
+            _heroStat(
+                Loc.t('Balance', 'بقایا'),
+                s.dues > 0.5
+                    ? Fmt.money(s.dues)
+                    : (s.dues < -0.5 ? Loc.t('Advance ${Fmt.money(-s.dues)}', 'ایڈوانس ${Fmt.money(-s.dues)}') : Loc.t('Clear', 'صاف')),
                 color: s.dues > 0.5 ? pal.amber : pal.green),
           ]),
           const SizedBox(height: 16),
@@ -480,6 +490,168 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
             ]),
           ),
         ),
+    ]);
+  }
+
+  static const _templates = <String, List<(String, String)>>{
+    'workout': [
+      (
+        '3-day full body (beginner)',
+        'Day 1 / 3 / 5 (rest in between)\n'
+            '• Warm-up: 10 min treadmill / cycle\n'
+            '• Squats 3×12\n• Chest press 3×12\n• Lat pulldown 3×12\n'
+            '• Shoulder press 3×10\n• Leg curl 3×12\n• Plank 3×30 sec\n'
+            '• Cool-down + stretching 5 min',
+      ),
+      (
+        '5-day split (intermediate)',
+        'Mon: Chest + triceps\nTue: Back + biceps\nWed: Legs\nThu: Shoulders + abs\nFri: Arms + cardio 20 min\n'
+            'Sat / Sun: Rest\n\nEach exercise 4 sets × 8–12 reps, 60–90 sec rest.',
+      ),
+      (
+        'Weight loss (fat burn)',
+        '• Cardio 30–40 min daily (treadmill incline walk / cycle)\n'
+            '• Circuit 3 rounds: squats 15, push-ups 10, lunges 12 each, rope 1 min, plank 40 sec\n'
+            '• 10,000 steps a day\n• 2 litres+ water',
+      ),
+    ],
+    'diet': [
+      (
+        'Weight loss diet',
+        'Breakfast: 2 boiled eggs + 1 brown bread / oats + green tea\n'
+            'Snack: 1 fruit (apple / orange)\n'
+            'Lunch: grilled chicken / daal + salad + ½ roti\n'
+            'Evening: roasted chanay / yogurt\n'
+            'Dinner: chicken / fish + vegetables (no rice)\n\n'
+            'Avoid: cold drinks, sweets, fried food. Water 3 litres.',
+      ),
+      (
+        'Muscle gain diet',
+        'Breakfast: 4 eggs + 2 roti / oats with milk + banana\n'
+            'Snack: peanut butter sandwich / dates + nuts\n'
+            'Lunch: chicken / beef + rice + daal + salad\n'
+            'Post-workout: protein shake + banana\n'
+            'Dinner: chicken + 2 roti + yogurt\n\nProtein ~1.6–2 g per kg body weight. Water 3–4 litres.',
+      ),
+    ],
+  };
+
+  String _planText(MemberNote n) =>
+      '*${GymSettings.gymName}* — ${n.kind == 'diet' ? 'Diet plan' : 'Workout plan'}\n'
+      'For: ${_s?.member.name ?? ''}\n'
+      '${n.title.isEmpty ? '' : '*${n.title}*\n'}\n${n.body}';
+
+  Future<void> _editNote(MemberSummary s, [MemberNote? n]) async {
+    final title = TextEditingController(text: n?.title ?? '');
+    final body = TextEditingController(text: n?.body ?? '');
+    var kind = n?.kind ?? 'workout';
+    await showGymSheet<void>(
+      context,
+      title: n == null ? Loc.t('New plan', 'نیا پلان') : Loc.t('Edit plan', 'پلان میں ترمیم'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          ChoiceChips<String>(
+            options: [('workout', Loc.t('Workout', 'ورزش')), ('diet', Loc.t('Diet', 'خوراک'))],
+            value: kind,
+            onChanged: (v) => setSheet(() => kind = v),
+          ),
+          const SizedBox(height: 10),
+          Text(Loc.t('Quick templates (tap to fill)', 'تیار نمونے (دبا کر بھریں)'), style: TextStyle(color: pal.muted, fontSize: 12.5)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final t in _templates[kind] ?? const <(String, String)>[])
+              ActionChip(
+                label: Text(t.$1),
+                onPressed: () => setSheet(() {
+                  title.text = t.$1;
+                  body.text = t.$2;
+                }),
+              ),
+          ]),
+          const SizedBox(height: 12),
+          TextField(controller: title, decoration: ThemeManager.field(Loc.t('Title', 'عنوان'), icon: Icons.title)),
+          const SizedBox(height: 10),
+          TextField(
+            controller: body,
+            minLines: 6,
+            maxLines: 16,
+            keyboardType: TextInputType.multiline,
+            decoration: ThemeManager.field(Loc.t('Plan details', 'پلان کی تفصیل')),
+          ),
+          const SizedBox(height: 18),
+          GoldButton(
+            label: Loc.t('SAVE', 'محفوظ کریں'),
+            onPressed: () async {
+              if (body.text.trim().isEmpty) return;
+              final x = MemberNote(
+                id: n?.id ?? '',
+                memberId: s.member.id,
+                kind: kind,
+                title: title.text.trim(),
+                body: body.text.trim(),
+                date: n?.date ?? Fmt.todayYmd(),
+              );
+              if (n == null) {
+                await NoteRepo.create(x);
+              } else {
+                await NoteRepo.save(x);
+              }
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _plans(MemberSummary s) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      OutlinedButton.icon(
+        onPressed: () => _editNote(s),
+        icon: Icon(Icons.add, color: pal.gold),
+        label: Text(Loc.t('Add workout / diet plan', 'ورزش / خوراک کا پلان شامل کریں')),
+      ),
+      const SizedBox(height: 10),
+      if (_notes.isEmpty)
+        EmptyState(icon: Icons.fitness_center, title: Loc.t('No plans yet', 'ابھی کوئی پلان نہیں'))
+      else
+        for (final n in _notes)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: PCard(
+              onTap: () => _editNote(s, n),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Icon(n.kind == 'diet' ? Icons.restaurant_menu : Icons.fitness_center, color: pal.gold),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(n.title.isEmpty ? (n.kind == 'diet' ? Loc.t('Diet plan', 'خوراک کا پلان') : Loc.t('Workout plan', 'ورزش کا پلان')) : n.title,
+                        style: TextStyle(color: pal.ink, fontWeight: FontWeight.w800)),
+                  ),
+                  Text(Fmt.date(n.date), style: TextStyle(color: pal.muted, fontSize: 12)),
+                ]),
+                const SizedBox(height: 6),
+                Text(n.body, maxLines: 6, overflow: TextOverflow.ellipsis, style: TextStyle(color: pal.muted, height: 1.35)),
+                const SizedBox(height: 8),
+                Row(children: [
+                  if (s.member.phone.isNotEmpty)
+                    TextButton.icon(
+                      onPressed: () => Messaging.whatsApp(context, s.member.phone, _planText(n)),
+                      icon: Icon(Icons.chat, color: pal.green, size: 18),
+                      label: Text(Loc.t('Send on WhatsApp', 'واٹس ایپ پر بھیجیں')),
+                    ),
+                  const Spacer(),
+                  IconButton(
+                    icon: Icon(Icons.delete_outline, color: pal.muted, size: 20),
+                    onPressed: () async {
+                      final ok = await confirm(context, Loc.t('Delete plan?', 'پلان مٹائیں؟'), n.title, danger: true);
+                      if (ok) await NoteRepo.delete(n.id);
+                    },
+                  ),
+                ]),
+              ]),
+            ),
+          ),
     ]);
   }
 

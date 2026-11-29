@@ -301,6 +301,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ? () => _editText('reminder_days', Loc.t('Days before expiry', 'ختم ہونے سے کتنے دن پہلے'), '${GymSettings.reminderDays}',
                             number: true)
                         : null),
+                _tile(Icons.person_off_outlined, Loc.t('Absent alert after', 'غیر حاضری الرٹ'),
+                    Loc.t('${GymSettings.absentDays} days without a visit', '${GymSettings.absentDays} دن نہ آئیں تو'),
+                    onTap: canEdit
+                        ? () => _editText('absent_days', Loc.t('Days without visit', 'کتنے دن نہ آئیں'), '${GymSettings.absentDays}', number: true)
+                        : null),
+                _tile(Icons.shield_outlined, Loc.t('Stop expired members at check-in', 'ختم شدہ ممبر کو حاضری پر روکیں'),
+                    Loc.t('Ask before letting them in', 'اندر آنے سے پہلے پوچھیں'),
+                    trailing: Switch(
+                      value: GymSettings.guardCheckin,
+                      onChanged: canEdit
+                          ? (v) async {
+                              await GymSettings.set('guard_checkin', v ? '1' : '0');
+                              if (mounted) setState(() {});
+                            }
+                          : null,
+                    )),
                 _tile(Icons.currency_rupee, Loc.t('Currency', 'کرنسی'), GymSettings.currency,
                     onTap: canEdit ? () => _editText('currency', Loc.t('Currency', 'کرنسی'), GymSettings.currency) : null),
                 _tile(Icons.chat_outlined, Loc.t('WhatsApp reminder message', 'واٹس ایپ یاد دہانی پیغام'), GymSettings.reminderTemplate,

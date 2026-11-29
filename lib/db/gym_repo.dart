@@ -103,7 +103,7 @@ class MemberRepo {
 
   /// Member + us ki saari memberships / payments / attendance / measurements (soft delete).
   static Future<void> delete(String id) async {
-    for (final t in ['memberships', 'payments', 'attendance', 'measurements']) {
+    for (final t in ['memberships', 'payments', 'attendance', 'measurements', 'member_notes']) {
       final r = await _db.rows('SELECT id FROM $t WHERE member_id = ? AND deleted = 0', [id]);
       for (final row in r) {
         await _db.softDelete(t, mStr(row, 'id'));
@@ -430,6 +430,9 @@ class DashboardStats {
   final double stockPurchasesMonth;
   final int lowStock;
   final int expiringStock;
+  final List<MemberSummary> birthdaysToday;
+  final int absent;
+  final int followUps;
 
   const DashboardStats({
     required this.totalMembers,
@@ -450,6 +453,9 @@ class DashboardStats {
     this.stockPurchasesMonth = 0,
     this.lowStock = 0,
     this.expiringStock = 0,
+    this.birthdaysToday = const [],
+    this.absent = 0,
+    this.followUps = 0,
   });
 
   /// Aaj ka kul naqad (fees + counter).
@@ -490,6 +496,9 @@ class DashboardStats {
     duesList.sort((a, b) => b.dues.compareTo(a.dues));
 
     final visits = await AttendanceRepo.onDate(todayYmd);
+    final live = all.where((e) => e.member.status != 'inactive').toList();
+    final birthdays = live.where((e) => e.birthdayIn(today) == 0).toList();
+    final absent = live.where((e) => e.isAbsent(today, GymSettings.absentDays, rd)).length;
     final products = await ShopRepo.products(activeOnly: true);
     final low = products.where((p) => p.tracksStock && p.isLow).length;
     final exp = (await ShopRepo.expiring(days: 30)).map((e) => e.product.id).toSet().length;
@@ -514,6 +523,9 @@ class DashboardStats {
       stockPurchasesMonth: await ShopRepo.purchaseTotal(monthStart, monthEnd),
       lowStock: low,
       expiringStock: exp,
+      birthdaysToday: birthdays,
+      absent: absent,
+      followUps: await EnquiryRepo.dueCount(),
     );
   }
 }
@@ -532,6 +544,8 @@ class MonthReport {
   final Map<String, double> byPlan;
   final ShopStats shop;
   final double stockPurchases;
+  final int enquiries;
+  final int enquiriesJoined;
 
   /// Pichhle 6 mahine (purana pehle): (mahina, aamdani, kharcha).
   final List<(DateTime, double, double)> trend;
@@ -550,6 +564,8 @@ class MonthReport {
     required this.trend,
     required this.shop,
     required this.stockPurchases,
+    this.enquiries = 0,
+    this.enquiriesJoined = 0,
   });
 
   /// Naqad hisaab: fees + counter ka naqad - kharche - counter ke maal ki khareed.
@@ -571,6 +587,7 @@ class MonthReport {
       return out;
     }
 
+    final (enq, enqJoined) = await EnquiryRepo.monthStats(from, to);
     final trend = <(DateTime, double, double)>[];
     for (var i = 5; i >= 0; i--) {
       final m = Fmt.addMonths(DateTime.utc(month.year, month.month, 1), -i);
@@ -604,6 +621,58 @@ class MonthReport {
       trend: trend,
       shop: await ShopRepo.stats(from, to),
       stockPurchases: await ShopRepo.purchaseTotal(from, to),
+      enquiries: enq,
+      enquiriesJoined: enqJoined,
     );
   }
+}
+
+class EnquiryRepo {
+  EnquiryRepo._();
+
+  static const sources = <String>['walk-in', 'phone', 'facebook', 'instagram', 'whatsapp', 'referral', 'banner', 'other'];
+
+  static Future<List<Enquiry>> all() async {
+    final r = await _db.rows('SELECT * FROM enquiries WHERE deleted = 0 ORDER BY created_at DESC');
+    return r.map(Enquiry.fromMap).toList();
+  }
+
+  /// Aaj ya pehle ki follow-up wali khuli enquiries.
+  static Future<int> dueCount() => _db.count(
+        "SELECT COUNT(*) FROM enquiries WHERE deleted = 0 AND status IN ('new', 'contacted') "
+        "AND follow_up IS NOT NULL AND follow_up != '' AND follow_up <= ?",
+        [Fmt.todayYmd()],
+      );
+
+  static Future<String> create(Enquiry e) => _db.insert('enquiries', e.toMap());
+  static Future<void> save(Enquiry e) => _db.update('enquiries', e.id, e.toMap());
+  static Future<void> delete(String id) => _db.softDelete('enquiries', id);
+  static Future<void> setStatus(String id, String status) => _db.update('enquiries', id, {'status': status});
+  static Future<void> markJoined(String id, String memberId) =>
+      _db.update('enquiries', id, {'status': 'joined', 'member_id': memberId});
+
+  /// Is mahine kitni enquiries aayin aur kitni member baneen (conversion).
+  static Future<(int, int)> monthStats(String fromYmd, String toYmd) async {
+    final r = await _db.rows(
+      "SELECT COUNT(*) AS c, SUM(CASE WHEN status = 'joined' THEN 1 ELSE 0 END) AS j FROM enquiries "
+      "WHERE deleted = 0 AND date(created_at / 1000, 'unixepoch', 'localtime') BETWEEN ? AND ?",
+      [fromYmd, toYmd],
+    );
+    if (r.isEmpty) return (0, 0);
+    return (mInt(r.first, 'c'), mInt(r.first, 'j'));
+  }
+}
+
+class NoteRepo {
+  NoteRepo._();
+
+  static Future<List<MemberNote>> forMember(String memberId) async {
+    final r = await _db.rows(
+        'SELECT * FROM member_notes WHERE member_id = ? AND deleted = 0 ORDER BY date DESC, created_at DESC', [memberId]);
+    return r.map(MemberNote.fromMap).toList();
+  }
+
+  static Future<String> create(MemberNote n) => _db.insert('member_notes', n.toMap());
+  static Future<void> save(MemberNote n) => _db.update('member_notes', n.id, n.toMap());
+  static Future<void> delete(String id) => _db.softDelete('member_notes', id);
 }

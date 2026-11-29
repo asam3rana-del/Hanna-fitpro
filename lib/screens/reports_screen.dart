@@ -97,6 +97,22 @@ class _ReportsScreenState extends State<ReportsScreen> with AutoRefresh {
                 ];
                 return Wrap(spacing: 12, runSpacing: 12, children: [for (final x in cards) SizedBox(width: w, child: x)]);
               }),
+              if (r.enquiries > 0) ...[
+                const SizedBox(height: 12),
+                PCard(
+                  child: Row(children: [
+                    Icon(Icons.contact_phone_outlined, color: pal.blue),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        Loc.t('Enquiries: ${r.enquiries} · joined ${r.enquiriesJoined} (${(r.enquiriesJoined * 100 / r.enquiries).round()}%)',
+                            'انکوائریاں: ${r.enquiries} · شامل ${r.enquiriesJoined} (${(r.enquiriesJoined * 100 / r.enquiries).round()}%)'),
+                        style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ]),
+                ),
+              ],
               SectionTitle(Loc.t('Last 6 months', 'پچھلے 6 مہینے')),
               PCard(child: _TrendChart(trend: r.trend)),
               SectionTitle(Loc.t('Counter / shop', 'کاؤنٹر / شاپ')),

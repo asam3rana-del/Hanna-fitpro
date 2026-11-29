@@ -127,6 +127,11 @@ class GymSettings {
   static String get watermark => get('watermark');
   static double get watermarkOpacity => (double.tryParse(get('watermark_opacity', '0.08')) ?? 0.08).clamp(0.03, 0.35).toDouble();
   static String get watermarkFit => get('watermark_fit', 'contain');
+  /// Itne din na aaye to "Absent" (reminders).
+  static int get absentDays => (int.tryParse(get('absent_days', '7')) ?? 7).clamp(2, 60).toInt();
+
+  /// Expired / bina plan member ki check-in par rok kar poochein.
+  static bool get guardCheckin => get('guard_checkin', '1') != '0';
   static double get admissionFee => double.tryParse(get('admission_fee', '0')) ?? 0;
 
   /// WhatsApp reminder ka template. {name} {gym} {date} {days} {dues} {plan} badal jaate hain.

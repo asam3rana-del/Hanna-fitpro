@@ -15,7 +15,7 @@ class GymDb {
   static final GymDb instance = GymDb._();
 
   static const fileName = 'hanna_fitness.db';
-  static const schemaVersion = 2; // 2 = counter / shop tables
+  static const schemaVersion = 3; // 2 = counter / shop, 3 = enquiries + member plans
 
   /// Cloud ke saath sync hone wali tables (is tarteeb mein push / pull).
   static const syncTables = <String>[
@@ -33,6 +33,8 @@ class GymDb {
     'stock_moves',
     'sales',
     'sale_items',
+    'enquiries',
+    'member_notes',
   ];
 
   /// Har likhne par barhta hai — screens isay sun kar refresh hoti hain.
@@ -128,6 +130,13 @@ class GymDb {
       'CREATE TABLE IF NOT EXISTS sale_items (id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, product_id TEXT, name TEXT, '
           'qty REAL NOT NULL DEFAULT 0, unit TEXT, price REAL NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0, '
           'total REAL NOT NULL DEFAULT 0, $_sync)',
+      // ---- Enquiries (leads) + member workout / diet plans (v3) ----
+      'CREATE TABLE IF NOT EXISTS enquiries (id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT, gender TEXT, '
+          'interest TEXT, source TEXT, note TEXT, follow_up TEXT, status TEXT NOT NULL DEFAULT \'new\', member_id TEXT, $_sync)',
+      'CREATE TABLE IF NOT EXISTS member_notes (id TEXT PRIMARY KEY, member_id TEXT NOT NULL, kind TEXT NOT NULL, '
+          'title TEXT, body TEXT, date TEXT, $_sync)',
+      'CREATE INDEX IF NOT EXISTS ix_enq_follow ON enquiries(status, follow_up)',
+      'CREATE INDEX IF NOT EXISTS ix_notes_member ON member_notes(member_id)',
       'CREATE INDEX IF NOT EXISTS ix_moves_product ON stock_moves(product_id)',
       'CREATE INDEX IF NOT EXISTS ix_moves_ref ON stock_moves(ref_id)',
       'CREATE INDEX IF NOT EXISTS ix_sales_date ON sales(date)',

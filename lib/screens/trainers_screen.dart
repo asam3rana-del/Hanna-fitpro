@@ -145,6 +145,63 @@ class _TrainersScreenState extends State<TrainersScreen> with AutoRefresh {
     );
   }
 
+  /// Tankhwah / commission ada karo => kharchon (Expenses) mein khud entry.
+  Future<void> _pay(Trainer t) async {
+    final month = Fmt.monthLabel(Fmt.today());
+    final commission = (_ptThisMonth[t.id] ?? 0) * t.commissionPct / 100;
+    final salary = TextEditingController(text: t.salary > 0 ? t.salary.toStringAsFixed(0) : '');
+    final comm = TextEditingController(text: commission > 0 ? commission.toStringAsFixed(0) : '');
+    var method = 'Cash';
+    await showGymSheet<void>(
+      context,
+      title: Loc.t('Pay ${t.name} — $month', '${t.name} کو ادائیگی — $month'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          TextField(
+            controller: salary,
+            keyboardType: TextInputType.number,
+            decoration: ThemeManager.field(Loc.t('Salary', 'تنخواہ'), icon: Icons.account_balance_wallet_outlined),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: comm,
+            keyboardType: TextInputType.number,
+            decoration: ThemeManager.field(Loc.t('PT commission', 'PT کمیشن'), icon: Icons.percent),
+          ),
+          const SizedBox(height: 10),
+          ChoiceChips<String>(
+            options: [for (final m in paymentMethods) (m, m)],
+            value: method,
+            onChanged: (v) => setSheet(() => method = v),
+          ),
+          const SizedBox(height: 8),
+          Text(Loc.t('Saved in Expenses (Salaries / Trainer Commission).', 'اخراجات میں محفوظ ہو گا (تنخواہ / ٹرینر کمیشن)۔'),
+              style: TextStyle(color: pal.muted, fontSize: 12)),
+          const SizedBox(height: 16),
+          GoldButton(
+            label: Loc.t('SAVE PAYMENT', 'ادائیگی محفوظ کریں'),
+            onPressed: () async {
+              final sal = Fmt.toDouble(salary.text);
+              final com = Fmt.toDouble(comm.text);
+              if (sal <= 0 && com <= 0) return;
+              final today = Fmt.todayYmd();
+              if (sal > 0) {
+                await ExpenseRepo.create(Expense(
+                    id: '', category: 'Salaries', amount: sal, date: today, paidTo: t.name, method: method, note: 'Salary $month'));
+              }
+              if (com > 0) {
+                await ExpenseRepo.create(Expense(
+                    id: '', category: 'Trainer Commission', amount: com, date: today, paidTo: t.name, method: method, note: 'PT commission $month'));
+              }
+              if (ctx.mounted) Navigator.pop(ctx);
+              if (mounted) toast(context, Loc.t('Saved in expenses ✓', 'اخراجات میں محفوظ ✓'));
+            },
+          ),
+        ]),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final list = _list;
@@ -206,6 +263,12 @@ class _TrainersScreenState extends State<TrainersScreen> with AutoRefresh {
                               ]),
                             ]),
                           ),
+                          if (Session.canManage)
+                            IconButton(
+                              tooltip: Loc.t('Pay salary', 'تنخواہ دیں'),
+                              icon: Icon(Icons.payments_outlined, color: pal.gold),
+                              onPressed: () => _pay(t),
+                            ),
                           if (t.phone.isNotEmpty)
                             IconButton(
                               icon: Icon(Icons.call_outlined, color: pal.green),

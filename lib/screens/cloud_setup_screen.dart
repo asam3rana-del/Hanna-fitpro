@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -56,6 +58,14 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
       _savedCode = code;
       _configured = c != null && code.isNotEmpty;
     });
+  }
+
+  /// Andaza na lag sakne wala code (pehle device par banayein, phir baqi devices par wahi likhein).
+  String _strongCode() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final r = Random.secure();
+    String part() => List.generate(4, (_) => chars[r.nextInt(chars.length)]).join();
+    return 'GYM-${part()}-${part()}';
   }
 
   void _parseJson() {
@@ -224,7 +234,15 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
                 TextField(
                   controller: _code,
                   textCapitalization: TextCapitalization.characters,
-                  decoration: ThemeManager.field(Loc.t('Gym Code (e.g. GYM-BHIKHI)', 'جم کوڈ (مثلاً GYM-BHIKHI)'), icon: Icons.tag),
+                  decoration: ThemeManager.field(
+                    Loc.t('Gym Code', 'جم کوڈ'),
+                    icon: Icons.tag,
+                    suffix: IconButton(
+                      tooltip: Loc.t('Make a strong code', 'مضبوط کوڈ بنائیں'),
+                      icon: Icon(Icons.autorenew, color: pal.gold),
+                      onPressed: () => setState(() => _code.text = _strongCode()),
+                    ),
+                  ),
                 ),
                 const SizedBox(height: 6),
                 Text(

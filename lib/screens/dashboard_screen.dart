@@ -10,6 +10,7 @@ import '../utils/loc.dart';
 import '../widgets/refresh.dart';
 import '../widgets/ui.dart';
 import '../widgets/watermark.dart';
+import 'enquiries_screen.dart';
 import 'home_shell.dart';
 import 'license_screen.dart';
 import 'member_form_screen.dart';
@@ -74,6 +75,23 @@ class _DashboardScreenState extends State<DashboardScreen> with AutoRefresh {
                   _hero(s),
                   SectionTitle(Loc.t('Today & this month', 'آج اور اس مہینے')),
                   _stats(s),
+                  if (s.followUps > 0 || s.birthdaysToday.isNotEmpty || s.absent > 0) ...[
+                    const SizedBox(height: 12),
+                    Wrap(spacing: 10, runSpacing: 10, children: [
+                      if (s.followUps > 0)
+                        _todo(Icons.contact_phone_outlined, pal.amber,
+                            Loc.t('${s.followUps} enquiry follow-ups today', 'آج ${s.followUps} انکوائریوں سے رابطہ'),
+                            () => push(context, const EnquiriesScreen())),
+                      if (s.birthdaysToday.isNotEmpty)
+                        _todo(Icons.cake_outlined, pal.purple,
+                            Loc.t('${s.birthdaysToday.length} birthday today 🎂', 'آج ${s.birthdaysToday.length} سالگرہ 🎂'),
+                            () => push(context, const RemindersScreen(initialTab: 3))),
+                      if (s.absent > 0)
+                        _todo(Icons.person_off_outlined, pal.red,
+                            Loc.t('${s.absent} members absent ${GymSettings.absentDays}+ days', '${s.absent} ممبرز ${GymSettings.absentDays}+ دن سے غیر حاضر'),
+                            () => push(context, const RemindersScreen(initialTab: 4))),
+                    ]),
+                  ],
                   if (s.lowStock > 0 || s.expiringStock > 0) ...[
                     const SizedBox(height: 12),
                     PCard(
@@ -184,6 +202,19 @@ class _DashboardScreenState extends State<DashboardScreen> with AutoRefresh {
             _heroAction(Icons.payments_outlined, Loc.t('Collect fee', 'فیس وصول'), _collectFee),
             _heroAction(Icons.storefront, Loc.t('Counter sale', 'کاؤنٹر سیل'), () => HomeShell.tab.value = 3),
           ]),
+        ]),
+      );
+
+  Widget _todo(IconData icon, Color color, String text, VoidCallback onTap) => PCard(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        borderColor: color.withValues(alpha: 0.5),
+        onTap: onTap,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, color: color, size: 20),
+          const SizedBox(width: 10),
+          Flexible(child: Text(text, style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700))),
+          const SizedBox(width: 6),
+          Icon(Icons.chevron_right, color: pal.muted, size: 18),
         ]),
       );
 
