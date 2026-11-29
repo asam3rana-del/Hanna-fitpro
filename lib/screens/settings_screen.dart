@@ -2,8 +2,10 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app_info.dart';
@@ -16,8 +18,10 @@ import '../services/license_service.dart';
 import '../services/photo_service.dart';
 import '../services/session.dart';
 import '../services/update_service.dart';
+import '../sync/firestore_rest.dart';
 import '../sync/gym_sync.dart';
 import '../theme/theme_manager.dart';
+import '../utils/desktop_layout.dart';
 import '../utils/fmt.dart';
 import '../utils/loc.dart';
 import '../widgets/refresh.dart';
@@ -40,6 +44,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _bio = false;
   bool _syncOn = false;
   String? _crash;
+  String _mirror = ''; // PC: backup ki doosri copy ka folder
+  String? _pcUid; // PC: cloud user (REST)
 
   @override
   void initState() {
@@ -52,8 +58,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final bio = await Biometric.isAvailable();
     final on = await GymSync.isConfigured();
     final crash = await CrashHandler.getLastCrash();
+    final mirror = BackupService.mirrorSupported ? await BackupService.mirrorDir() : '';
+    final pcUid = GymSync.usesRest ? await FirestoreRest.instance.currentUid() : null;
     if (!mounted) return;
     setState(() {
+      _mirror = mirror;
+      _pcUid = pcUid;
       _loginMethod = m;
       _bio = bio;
       _syncOn = on;
@@ -199,6 +209,72 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } catch (e) {
       if (mounted) toast(context, 'Restore failed: $e');
+    }
+  }
+
+  Future<void> _pickMirror() async {
+    final dir = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: Loc.t('Choose a folder on another drive / USB', 'دوسری ڈرائیو / USB پر فولڈر چنیں'));
+    if (dir == null || dir.trim().isEmpty) return;
+    await BackupService.setMirrorDir(dir);
+    final ok = await BackupService.mirrorNow();
+    if (!mounted) return;
+    setState(() => _mirror = dir.trim());
+    toast(context, ok ? Loc.t('Backup copied ✓', 'بیک اپ کاپی ہو گیا ✓') : Loc.t('Could not copy to that folder', 'اس فولڈر میں کاپی نہیں ہو سکا'));
+  }
+
+  Future<void> _mirrorSheet() async {
+    if (_mirror.isEmpty) return _pickMirror();
+    await showGymSheet<void>(
+      context,
+      title: Loc.t('Backup copy folder', 'بیک اپ کاپی فولڈر'),
+      builder: (ctx) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SelectableText(_mirror, style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 6),
+        Text(
+          Loc.t('Every daily backup is also copied here (last 30 kept), inside "HannaFitness-Backups".',
+              'ہر روز کا بیک اپ یہاں بھی کاپی ہوتا ہے (آخری 30)، "HannaFitness-Backups" فولڈر میں۔'),
+          style: TextStyle(color: pal.muted),
+        ),
+        const SizedBox(height: 14),
+        FilledButton.icon(
+          onPressed: () async {
+            Navigator.pop(ctx);
+            final ok = await BackupService.mirrorNow();
+            if (mounted) {
+              toast(context, ok ? Loc.t('Backup copied ✓', 'بیک اپ کاپی ہو گیا ✓') : Loc.t('Folder not found (USB removed?)', 'فولڈر نہیں ملا (USB نکلی ہوئی؟)'));
+            }
+          },
+          icon: const Icon(Icons.copy_all),
+          label: Text(Loc.t('Copy now', 'ابھی کاپی کریں')),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: () {
+            Navigator.pop(ctx);
+            _pickMirror();
+          },
+          icon: const Icon(Icons.folder_open),
+          label: Text(Loc.t('Change folder', 'فولڈر بدلیں')),
+        ),
+        const SizedBox(height: 8),
+        TextButton(
+          onPressed: () async {
+            Navigator.pop(ctx);
+            await BackupService.setMirrorDir('');
+            if (mounted) setState(() => _mirror = '');
+          },
+          child: Text(Loc.t('Turn off', 'بند کریں'), style: TextStyle(color: pal.red)),
+        ),
+      ]),
+    );
+  }
+
+  Future<void> _resetWindow() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('desktop_window_placement');
+    if (mounted) {
+      toast(context, Loc.t('Window size reset — it opens maximized next time.', 'ونڈو ری سیٹ — اگلی دفعہ پوری اسکرین پر کھلے گی۔'));
     }
   }
 
@@ -423,6 +499,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onTap: _restore, color: pal.red),
               ]),
             ),
+            if (isDesktopApp) ...[
+              SectionTitle(Loc.t('This PC', 'یہ کمپیوٹر')),
+              PCard(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Column(children: [
+                  if (BackupService.mirrorSupported)
+                    _tile(
+                      Icons.drive_folder_upload_outlined,
+                      Loc.t('Backup copy folder (D: / USB)', 'بیک اپ کاپی فولڈر (D: / USB)'),
+                      _mirror.isEmpty
+                          ? Loc.t('Off — tap to choose. If C: drive / Windows fails, data is safe there.',
+                              'بند — چننے کے لیے دبائیں۔ C: ڈرائیو / ونڈوز خراب ہو تو ڈیٹا وہاں محفوظ۔')
+                          : _mirror,
+                      color: _mirror.isEmpty ? pal.amber : pal.green,
+                      onTap: _mirrorSheet,
+                    ),
+                  if (GymSync.usesRest)
+                    _tile(
+                      Icons.cloud_sync_outlined,
+                      Loc.t('PC sync method: direct (stable)', 'PC سنک طریقہ: براہِ راست (مستحکم)'),
+                      Loc.t('Works without the Firebase PC plugin, so sync never crashes the app.',
+                              'Firebase کے PC پلگ اِن کے بغیر — سنک سے ایپ کبھی بند نہیں ہوتی۔') +
+                          (_pcUid == null ? '' : '\nCloud ID: $_pcUid'),
+                    ),
+                  _tile(Icons.open_in_full, Loc.t('Reset window size', 'ونڈو سائز ری سیٹ'),
+                      Loc.t('Window position & size are remembered', 'ونڈو کی جگہ اور سائز یاد رہتے ہیں'),
+                      onTap: _resetWindow),
+                ]),
+              ),
+            ],
             SectionTitle(Loc.t('License', 'لائسنس')),
             PCard(
               padding: const EdgeInsets.symmetric(vertical: 6),

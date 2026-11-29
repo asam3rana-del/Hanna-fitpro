@@ -115,8 +115,9 @@ class BackupService {
       final today = DateTime.now().toIso8601String().substring(0, 10);
       if (prefs.getString('auto_backup_day') == today) return;
       final dir = await _autoDir();
-      await _snapshot(p.join(dir.path, 'auto-$today.hfbackup'));
+      final made = await _snapshot(p.join(dir.path, 'auto-$today.hfbackup'));
       await prefs.setString('auto_backup_day', today);
+      await copyToMirror(made);
       final files = dir.listSync().whereType<File>().where((f) => p.basename(f.path).startsWith('auto-')).toList()
         ..sort((a, b) => b.path.compareTo(a.path));
       for (final f in files.skip(7)) {
@@ -125,6 +126,66 @@ class BackupService {
         } catch (_) {}
       }
     } catch (_) {}
+  }
+
+  // ---------------- doosra folder (PC) — Hanna Installment wala ----------------
+
+  /// PC par har roz ke backup ki ek aur copy user ke chune folder mein (D: drive / USB). C: drive ya Windows
+  /// kharab ho to data wahan se wapas. Khali = band.
+  static const _kMirror = 'backup_mirror_dir';
+  static const mirrorKeep = 30;
+  static bool get mirrorSupported => _desktop;
+
+  static Future<String> mirrorDir() async {
+    try {
+      return (await SharedPreferences.getInstance()).getString(_kMirror)?.trim() ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static Future<void> setMirrorDir(String path) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (path.trim().isEmpty) {
+      await prefs.remove(_kMirror);
+    } else {
+      await prefs.setString(_kMirror, path.trim());
+    }
+  }
+
+  /// [file] ki copy doosre folder (`<folder>\HannaFitness-Backups`) mein; purane 30 ke baad khud hat'te hain.
+  /// Folder na mile (USB nikli hui) to chup chaap false — asal backup theek.
+  static Future<bool> copyToMirror(File file) async {
+    if (!mirrorSupported) return false;
+    final base = await mirrorDir();
+    if (base.isEmpty) return false;
+    try {
+      if (!await Directory(base).exists()) return false;
+      final dir = Directory(p.join(base, 'HannaFitness-Backups'));
+      if (!await dir.exists()) await dir.create(recursive: true);
+      await file.copy(p.join(dir.path, p.basename(file.path)));
+      final old = dir.listSync().whereType<File>().where((f) => f.path.endsWith('.hfbackup')).toList()
+        ..sort((a, b) => p.basename(b.path).compareTo(p.basename(a.path)));
+      for (final f in old.skip(mirrorKeep)) {
+        try {
+          f.deleteSync();
+        } catch (_) {}
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Abhi ek backup bana kar doosre folder mein (Settings ka "Copy now"). Wapas: kamyab?
+  static Future<bool> mirrorNow() async {
+    try {
+      final dir = await _autoDir();
+      final made = await _snapshot(p.join(dir.path, 'manual-${_stamp()}.hfbackup'));
+      return copyToMirror(made);
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Device par rakhe auto backups (naya pehle).

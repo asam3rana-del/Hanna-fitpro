@@ -32,6 +32,7 @@ dependencies:
   cryptography: ^2.7.0     # license key (Ed25519) verify — offline
   uuid: ^4.4.0
   url_launcher: ^6.3.0     # WhatsApp / call
+  ffi: ^2.1.0              # PC: window ki jagah / size yaad (user32.dll)
   open_filex: ^4.5.0       # app ke andar update: APK installer kholna
 
   # Backup, receipts, member card

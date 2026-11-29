@@ -106,6 +106,7 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
       apiKey: _apiKey.text.trim(),
       appId: _appId.text.trim(),
     ));
+    GymSync.forgetCloudLogin();
     if (code != _savedCode) {
       await GymSync.setGymCode(code);
       await GymSync.resetMarkers();

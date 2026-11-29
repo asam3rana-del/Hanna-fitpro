@@ -70,9 +70,10 @@ class _DashboardScreenState extends State<DashboardScreen> with AutoRefresh {
             : RefreshIndicator(
                 color: pal.gold,
                 onRefresh: _load,
-                child: ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), children: [
-                  const LicenseBanner(),
-                  _hero(s),
+                child: LayoutBuilder(builder: (context, box) {
+                  // PC / bari screen: do columns (bayen ginti + kaam, dayen members ki fehristen).
+                  final wide = box.maxWidth >= 1100;
+                  final left = <Widget>[
                   SectionTitle(Loc.t('Today & this month', 'آج اور اس مہینے')),
                   _stats(s),
                   if (s.followUps > 0 || s.birthdaysToday.isNotEmpty || s.absent > 0) ...[
@@ -111,6 +112,8 @@ class _DashboardScreenState extends State<DashboardScreen> with AutoRefresh {
                       ]),
                     ),
                   ],
+                  ];
+                  final right = <Widget>[
                   if (s.expiringList.isNotEmpty) ...[
                     SectionTitle(
                       Loc.t('Expiring soon', 'جلد ختم ہونے والی'),
@@ -162,7 +165,22 @@ class _DashboardScreenState extends State<DashboardScreen> with AutoRefresh {
                       child: Column(children: [for (final m in s.duesList.take(5)) _memberRow(m, dues: true)]),
                     ),
                   ],
-                ]),
+                  ];
+                  return ListView(padding: EdgeInsets.fromLTRB(wide ? 24 : 16, 12, wide ? 24 : 16, 24), children: [
+                    const LicenseBanner(),
+                    _hero(s),
+                    if (wide)
+                      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Expanded(flex: 5, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: left)),
+                        const SizedBox(width: 20),
+                        Expanded(flex: 4, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: right)),
+                      ])
+                    else ...[
+                      ...left,
+                      ...right,
+                    ],
+                  ]);
+                }),
               ),
       ),
         // Gym ka banner halka sa poori screen par (Settings > Gym profile > Dashboard watermark).

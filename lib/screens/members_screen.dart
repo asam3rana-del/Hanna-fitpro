@@ -7,6 +7,7 @@ import '../services/backup_service.dart';
 import '../services/session.dart';
 import '../theme/theme_manager.dart';
 import '../utils/fmt.dart';
+import '../utils/desktop_layout.dart';
 import '../utils/loc.dart';
 import '../widgets/refresh.dart';
 import '../widgets/ui.dart';
@@ -189,10 +190,9 @@ class _MembersScreenState extends State<MembersScreen> with AutoRefresh {
                       title: _all!.isEmpty ? Loc.t('No members yet', 'ابھی کوئی ممبر نہیں') : Loc.t('Nothing found', 'کچھ نہیں ملا'),
                       subtitle: _all!.isEmpty ? Loc.t('Add your first member to get started', 'پہلا ممبر شامل کریں') : null,
                     )
-                  : ListView.separated(
+                  : DeskListView(
                       padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
                       itemCount: list.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 8),
                       itemBuilder: (context, i) => MemberTile(s: list[i]),
                     ),
         ),

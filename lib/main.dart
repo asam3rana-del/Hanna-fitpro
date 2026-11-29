@@ -19,6 +19,8 @@ import 'sync/device_tag.dart';
 import 'sync/gym_sync.dart';
 import 'sync/network_monitor.dart';
 import 'theme/theme_manager.dart';
+import 'utils/desktop_layout.dart';
+import 'utils/desktop_window.dart';
 import 'utils/loc.dart';
 
 void main() async {
@@ -46,6 +48,7 @@ void main() async {
     await NetworkMonitor.register();
   } catch (_) {}
   unawaited(GymSync.instance.start());
+  DesktopWindow.init(); // PC: pichhli dafa ki window jagah / size
   runApp(const HannaFitnessApp());
 }
 
@@ -82,9 +85,14 @@ class HannaFitnessApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           theme: ThemeManager.buildTheme(),
           scrollBehavior: const _DesktopScrollBehavior(),
+          // Zabaan / theme badalne par naya Navigator (key) => nayi ginti.
+          navigatorObservers: [DesktopRouteCounter()],
           builder: (context, child) => Directionality(
             textDirection: lang == 'ur' ? TextDirection.rtl : TextDirection.ltr,
-            child: _BottomSystemBarGuard(background: p.bg, child: child ?? const SizedBox.shrink()),
+            child: _BottomSystemBarGuard(
+              background: p.bg,
+              child: DesktopFrame(background: p.bg, child: child ?? const SizedBox.shrink()),
+            ),
           ),
           home: Session.isLoggedIn ? const HomeShell() : const LoginScreen(),
         );

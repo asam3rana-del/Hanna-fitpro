@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -11,7 +12,9 @@ import '../db/gym_db.dart';
 import '../db/user_repository.dart';
 import '../services/photo_service.dart';
 import '../utils/loc.dart';
+import 'clock_check.dart';
 import 'cloud_config_store.dart';
+import 'firestore_rest.dart';
 
 /// Sync ki haalat (Settings > Cloud Sync aur header ka chhota sa nishan).
 @immutable
@@ -39,6 +42,9 @@ class SyncStatus {
 ///    ghalat ho tab bhi kuch miss nahi hota). Takrao: jis ka `updated_at` naya, wahi jeetta hai.
 ///  * Delete: row `deleted = 1` ke saath jati hai — doosre devices par bhi chhup jati hai.
 /// Internet na ho to app poori tarah offline chalti hai; net aate hi sab khud sync.
+///
+/// PC (Windows) par Firebase ka C++ SDK NAHI — [FirestoreRest] (Hanna Installment wala hal: SDK sync ke dauran
+/// app gira deta tha). Mobile par Firebase SDK. Dono ek hi documents likhte / parhte hain.
 class GymSync {
   GymSync._();
   static final GymSync instance = GymSync._();
@@ -116,23 +122,22 @@ class GymSync {
     _running = true;
     status.value = status.value.copyWith(running: true, message: Loc.t('Syncing…', 'سنک ہو رہا ہے…'));
     try {
-      final app = await CloudConfigStore.firebaseApp();
-      if (app == null) throw StateError('Firebase project not set');
-      final auth = FirebaseAuth.instanceFor(app: app);
-      if (auth.currentUser == null) {
-        await auth.signInAnonymously().timeout(const Duration(seconds: 25));
+      // Ghadi bahut ghalat ho to sync roko (warna "kaun sa record naya" ka faisla ulat jata hai).
+      final clock = await ClockCheck.problem();
+      if (clock != null) {
+        status.value = status.value.copyWith(running: false, ok: false, message: clock);
+        return clock;
       }
-      final fs = FirebaseFirestore.instanceFor(app: app);
-      final root = fs.collection('gyms').doc(code);
+      final cloud = await _cloud(code);
 
       var pushed = 0;
       for (final t in GymDb.syncTables) {
-        pushed += await _push(root, t);
+        pushed += await _push(cloud, t);
       }
       var pulled = 0;
       var membersPulled = 0;
       for (final t in GymDb.syncTables) {
-        final n = await _pull(root, code, t);
+        final n = await _pull(cloud, code, t);
         pulled += n;
         if (t == 'members') membersPulled = n;
       }
@@ -161,8 +166,32 @@ class GymSync {
     }
   }
 
+  /// PC = REST, mobile = Firebase SDK.
+  static bool get usesRest => !kIsWeb && Platform.isWindows;
+
+  Future<_Cloud> _cloud(String code) async {
+    if (usesRest) {
+      await FirestoreRest.instance.idToken().timeout(const Duration(seconds: 40));
+      return _RestCloud(code);
+    }
+    final app = await CloudConfigStore.firebaseApp();
+    if (app == null) throw StateError('Firebase project not set');
+    final auth = FirebaseAuth.instanceFor(app: app);
+    if (auth.currentUser == null) {
+      await auth.signInAnonymously().timeout(const Duration(seconds: 25));
+    }
+    return _SdkCloud(FirebaseFirestore.instanceFor(app: app).collection('gyms').doc(code));
+  }
+
+  /// Cloud Sync Setup badalne par (naya project): PC ka purana token bhool jao.
+  static void forgetCloudLogin() => FirestoreRest.instance.forget();
+
   String _explain(Object e) {
-    final code = e is FirebaseException ? e.code : '';
+    final code = e is FirebaseException ? e.code : (e is RestFirebaseException ? e.code : '');
+    if (code == 'invalid-api-key' || code == 'no-project') {
+      return Loc.t('Firebase settings are wrong — paste google-services.json again in Cloud sync setup.',
+          'Firebase سیٹنگ غلط ہے — Cloud sync setup میں google-services.json دوبارہ ڈالیں۔');
+    }
     if (code == 'permission-denied') {
       return Loc.t('Cloud refused (permission denied) — publish the Firestore rules from firebase/firestore.rules.',
           'کلاؤڈ نے انکار کیا — firebase/firestore.rules والے Rules شائع کریں۔');
@@ -171,19 +200,19 @@ class GymSync {
       return Loc.t('Turn ON Anonymous sign-in in Firebase Console > Authentication.',
           'Firebase Console > Authentication میں Anonymous سائن اِن آن کریں۔');
     }
-    if (e is TimeoutException || code == 'unavailable' || code == 'network-request-failed') {
+    if (e is TimeoutException || code == 'unavailable' || code == 'network-request-failed' || code == 'deadline-exceeded') {
       return Loc.t('Internet too slow — will retry automatically.', 'انٹرنیٹ سست ہے — خود دوبارہ کوشش ہو گی۔');
     }
     return Loc.t('Sync failed: $e', 'سنک ناکام: $e');
   }
 
-  Future<int> _push(DocumentReference<Map<String, dynamic>> root, String table) async {
+  Future<int> _push(_Cloud cloud, String table) async {
     final db = await GymDb.instance.database;
     var total = 0;
     for (var round = 0; round < 100; round++) {
       final rows = await db.query(table, where: 'dirty = 1', limit: _pushBatch);
       if (rows.isEmpty) break;
-      final batch = root.firestore.batch();
+      final docs = <String, Map<String, Object?>>{};
       final sent = <Map<String, Object?>>[];
       for (final r in rows) {
         final id = (r['id'] ?? '').toString();
@@ -192,16 +221,15 @@ class GymSync {
           await db.update(table, {'dirty': 0}, where: 'id = ?', whereArgs: [id]);
           continue;
         }
-        final data = <String, dynamic>{};
+        final data = <String, Object?>{};
         r.forEach((k, v) {
           if (k != 'dirty') data[k] = v;
         });
-        data['server_at'] = FieldValue.serverTimestamp();
-        batch.set(root.collection(table).doc(id), data);
+        docs[id] = data;
         sent.add(r);
       }
       if (sent.isNotEmpty) {
-        await batch.commit().timeout(const Duration(seconds: 90));
+        await cloud.setAll(table, docs).timeout(const Duration(seconds: 90));
         for (final r in sent) {
           // Push ke dauran dobara badli ho to dirty rehne do (agli baar phir jayegi).
           await db.update(table, {'dirty': 0},
@@ -214,7 +242,7 @@ class GymSync {
     return total;
   }
 
-  Future<int> _pull(DocumentReference<Map<String, dynamic>> root, String code, String table) async {
+  Future<int> _pull(_Cloud cloud, String code, String table) async {
     final prefs = await SharedPreferences.getInstance();
     final key = 'sync_pull_${code}_$table';
     var since = prefs.getInt(key) ?? 0; // microseconds (server waqt)
@@ -222,31 +250,19 @@ class GymSync {
     final db = await GymDb.instance.database;
     var applied = 0;
     for (var round = 0; round < 200; round++) {
-      final after = Timestamp(since ~/ 1000000, (since % 1000000) * 1000);
-      final snap = await root
-          .collection(table)
-          .where('server_at', isGreaterThan: after)
-          .orderBy('server_at')
-          .limit(_pullPage)
-          .get(const GetOptions(source: Source.server))
-          .timeout(const Duration(seconds: 90));
-      if (snap.docs.isEmpty) break;
+      final docs = await cloud.pageAfter(table, since, _pullPage).timeout(Duration(seconds: usesRest ? 120 : 90));
+      if (docs.isEmpty) break;
       var maxSeen = since;
       await db.transaction((txn) async {
-        for (final d in snap.docs) {
-          final data = d.data();
-          final ts = data['server_at'];
-          if (ts is Timestamp) {
-            final micros = ts.seconds * 1000000 + ts.nanoseconds ~/ 1000;
-            if (micros > maxSeen) maxSeen = micros;
-          }
-          if (await _apply(txn, table, d.id, data, cols)) applied++;
+        for (final d in docs) {
+          if (d.serverMicros > maxSeen) maxSeen = d.serverMicros;
+          if (await _apply(txn, table, d.id, d.data, cols)) applied++;
         }
       });
       if (maxSeen <= since) break;
       since = maxSeen;
       await prefs.setInt(key, since);
-      if (snap.docs.length < _pullPage) break;
+      if (docs.length < _pullPage) break;
     }
     return applied;
   }
@@ -256,7 +272,7 @@ class GymSync {
     sql.DatabaseExecutor txn,
     String table,
     String id,
-    Map<String, dynamic> data,
+    Map<String, Object?> data,
     Set<String> cols,
   ) async {
     if (table == 'settings' && localOnlySettings.contains(id)) return false;
@@ -299,5 +315,72 @@ class GymSync {
     for (final t in GymDb.syncTables) {
       await db.update(t, {'dirty': 1});
     }
+  }
+}
+
+/// Cloud ka ek document (pull).
+class CloudDoc {
+  final String id;
+  final Map<String, Object?> data;
+  final int serverMicros;
+  const CloudDoc(this.id, this.data, this.serverMicros);
+}
+
+/// Sync ka cloud hissa — mobile (SDK) ya PC (REST). Faisle (dirty / last-write-wins) GymSync mein hi.
+abstract class _Cloud {
+  /// Poore docs likho, har ek par `server_at` = server ka waqt.
+  Future<void> setAll(String table, Map<String, Map<String, Object?>> docs);
+
+  /// `server_at > since` (microseconds) wale docs, tarteeb se.
+  Future<List<CloudDoc>> pageAfter(String table, int since, int limit);
+}
+
+class _SdkCloud implements _Cloud {
+  _SdkCloud(this.root);
+  final DocumentReference<Map<String, dynamic>> root;
+
+  @override
+  Future<void> setAll(String table, Map<String, Map<String, Object?>> docs) async {
+    final batch = root.firestore.batch();
+    docs.forEach((id, data) {
+      batch.set(root.collection(table).doc(id), <String, dynamic>{...data, 'server_at': FieldValue.serverTimestamp()});
+    });
+    await batch.commit();
+  }
+
+  @override
+  Future<List<CloudDoc>> pageAfter(String table, int since, int limit) async {
+    final after = Timestamp(since ~/ 1000000, (since % 1000000) * 1000);
+    final snap = await root
+        .collection(table)
+        .where('server_at', isGreaterThan: after)
+        .orderBy('server_at')
+        .limit(limit)
+        .get(const GetOptions(source: Source.server));
+    return [
+      for (final d in snap.docs)
+        () {
+          final data = d.data();
+          final ts = data['server_at'];
+          final micros = ts is Timestamp ? ts.seconds * 1000000 + ts.nanoseconds ~/ 1000 : 0;
+          return CloudDoc(d.id, Map<String, Object?>.from(data), micros);
+        }(),
+    ];
+  }
+}
+
+class _RestCloud implements _Cloud {
+  _RestCloud(this.code);
+  final String code;
+  FirestoreRest get _fs => FirestoreRest.instance;
+
+  @override
+  Future<void> setAll(String table, Map<String, Map<String, Object?>> docs) =>
+      _fs.commitSetWithServerTime({for (final e in docs.entries) 'gyms/$code/$table/${e.key}': e.value});
+
+  @override
+  Future<List<CloudDoc>> pageAfter(String table, int since, int limit) async {
+    final docs = await _fs.queryAfter('gyms/$code', table, since, limit);
+    return [for (final d in docs) CloudDoc(d.id, d.data, d.serverAtMicros)];
   }
 }

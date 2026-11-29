@@ -39,6 +39,10 @@ English / اردو, offline-first, aur **online sync (mobile + PC, multiple devi
 - **Staff logins** — Owner / Manager / Reception roles, fingerprint login + app lock.
 - **App update** — naya version aaye to app khud batati hai; mobile par 1 tap, PC par khud install (docs/UPDATES.md).
 - **Backup** — roz khud-kaar backup (7 din), Export / Restore file.
+- **PC (Windows) ki tayyari** (Hanna Installment wale fixes) — PC par sync Firebase ke C++ plugin ke baghair
+  (seedha REST: app sync ke dauran kabhi nahi girti), sync se pehle ghadi ki jaanch (tareekh ghalat ho to sync ruk
+  jati hai, data kharab nahi hota), window ki jagah / size yaad, dashboard do columns mein, members 2-3 columns mein,
+  forms beech mein (khinchte nahi), Settings > **Yeh computer**: backup ki doosri copy D: / USB folder mein (30 din).
 - **Online sync** — Firebase Firestore; har phone / PC par same Gym Code => sab devices par ek hi data. Internet na ho
   to bhi poori app chalti hai; net aate hi khud sync.
 
