@@ -268,7 +268,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
           Wrap(spacing: 8, runSpacing: 8, children: [
             _action(Icons.workspace_premium, s.endDate == null ? Loc.t('Add plan / fee', 'پلان / فیس') : Loc.t('Next fee / Renew', 'اگلی فیس / تجدید'), true,
                 () => showNewMembershipSheet(context, s.member.id)),
-            _action(Icons.payments_outlined, Loc.t('Collect balance', 'بقایا وصول'), false, () => showCollectPaymentSheet(context, s)),
+            _action(Icons.payments_outlined, Loc.t('Collect fee', 'فیس وصول'), false, () => showCollectPaymentSheet(context, s)),
             _action(_inGym ? Icons.logout : Icons.how_to_reg, _inGym ? Loc.t('Check out', 'چیک آؤٹ') : Loc.t('Check in', 'حاضری'),
                 false, _toggleAttendance),
             if (Session.canManage) _action(Icons.fingerprint, Loc.t('Biometric', 'بایومیٹرک'), false, () => _biometric(s)),

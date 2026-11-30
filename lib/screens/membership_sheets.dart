@@ -109,7 +109,8 @@ Future<({String? membershipId, Payment? payment, String? error})> chargeMemberFe
   return (membershipId: msId, payment: payment, error: error);
 }
 
-Future<bool> showNewMembershipSheet(BuildContext context, String memberId) async {
+/// [only]: 'monthly' / 'trainer' / 'admission' = sirf wahi option tick ho kar khule (Collect fee se).
+Future<bool> showNewMembershipSheet(BuildContext context, String memberId, {String? only}) async {
   final s = await MemberRepo.summary(memberId);
   await PlanRepo.removeDuplicates();
   final plans = await PlanRepo.all(activeOnly: true);
@@ -120,7 +121,7 @@ Future<bool> showNewMembershipSheet(BuildContext context, String memberId) async
   final r = await showGymSheet<Object>(
     context,
     title: previous.isEmpty ? Loc.t('New membership', 'نئی ممبرشپ') : Loc.t('Renew membership', 'ممبرشپ تجدید'),
-    builder: (ctx) => _MembershipForm(summary: s, plans: plans, trainers: trainers, firstTime: !admitted),
+    builder: (ctx) => _MembershipForm(summary: s, plans: plans, trainers: trainers, firstTime: !admitted, only: only),
   );
   if (r is Payment) {
     final ms = r.membershipId == null ? null : await MembershipRepo.get(r.membershipId!);
@@ -137,7 +138,8 @@ class _MembershipForm extends StatefulWidget {
   final List<Plan> plans;
   final List<Trainer> trainers;
   final bool firstTime;
-  const _MembershipForm({required this.summary, required this.plans, required this.trainers, required this.firstTime});
+  final String? only;
+  const _MembershipForm({required this.summary, required this.plans, required this.trainers, required this.firstTime, this.only});
 
   @override
   State<_MembershipForm> createState() => _MembershipFormState();
@@ -174,6 +176,12 @@ class _MembershipFormState extends State<_MembershipForm> {
       _admission.text = Fmt.number(GymSettings.admissionFee).replaceAll(',', '');
     }
     _withAdmission = widget.firstTime && GymSettings.admissionFee > 0;
+    final only = widget.only;
+    if (only != null) {
+      _withMonthly = only == 'monthly';
+      _withTrainer = only == 'trainer';
+      _withAdmission = only == 'admission';
+    }
     final ptPlans = widget.plans.where((p) => p.kind == 'pt').toList();
     if (ptPlans.isNotEmpty) _trainerFee.text = ptPlans.first.price.toStringAsFixed(0);
     final firstGym = widget.plans.where((p) => p.kind != 'pt').toList();
@@ -445,8 +453,7 @@ class _MembershipFormState extends State<_MembershipForm> {
         onChanged: (v) => setState(() => _method = v),
       ),
       const SizedBox(height: 10),
-      TextField(controller: _note, decoration: ThemeManager.field(Loc.t('Note (optional)', 'نوٹ (اختیاری)'), icon: Icons.notes)),
-      const SizedBox(height: 18),
+      const SizedBox(height: 8),
       GoldButton(
           label: Loc.t('SAVE & RECEIVE', 'محفوظ کریں اور وصول کریں'),
           icon: Icons.workspace_premium,
@@ -458,11 +465,17 @@ class _MembershipFormState extends State<_MembershipForm> {
 
 /// Fees wasool karo (purana baqaya / advance). Wapas: true agar save hui.
 Future<bool> showCollectPaymentSheet(BuildContext context, MemberSummary s) async {
-  final p = await showGymSheet<Payment>(
+  final r = await showGymSheet<Object>(
     context,
     title: Loc.t('Collect fee', 'فیس وصول کریں'),
     builder: (ctx) => _PaymentForm(summary: s),
   );
+  // Monthly / trainer / admission chuni: bill + wasooli wali sheet usi option ke saath.
+  if (r is String) {
+    if (!context.mounted) return false;
+    return showNewMembershipSheet(context, s.member.id, only: r);
+  }
+  final p = r is Payment ? r : null;
   if (p == null) return false;
   final bal = await PaymentRepo.duesOf(s.member.id);
   if (context.mounted) await showReceiptActions(context, p, balance: bal, phone: s.member.phone);
@@ -513,7 +526,7 @@ class _PaymentFormState extends State<_PaymentForm> {
         note: _note.text.trim(),
       );
       if (!mounted) return;
-      Navigator.pop<Payment>(context, p);
+      Navigator.pop<Object>(context, p);
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
@@ -540,10 +553,25 @@ class _PaymentFormState extends State<_PaymentForm> {
               style: TextStyle(color: s.dues > 0.5 ? pal.purple : pal.green, fontWeight: FontWeight.w900, fontSize: 16)),
         ]),
       ]),
-      const SizedBox(height: 16),
+      const SizedBox(height: 14),
+      Text(Loc.t('Fee for', 'فیس کس چیز کی'), style: TextStyle(color: pal.muted, fontSize: 12.5)),
+      const SizedBox(height: 8),
+      ChoiceChips<String>(
+        options: [
+          ('balance', s.dues > 0.5 ? Loc.t('Balance ${Fmt.money(s.dues)}', 'بقایا ${Fmt.money(s.dues)}') : Loc.t('Any amount', 'کوئی بھی رقم')),
+          ('monthly', Loc.t('Monthly fee', 'ماہانہ فیس')),
+          ('trainer', Loc.t('Trainer fee', 'ٹرینر فیس')),
+          ('admission', Loc.t('Admission fee', 'داخلہ فیس')),
+        ],
+        value: 'balance',
+        onChanged: (v) {
+          if (v != 'balance') Navigator.pop<Object>(context, v);
+        },
+      ),
+      const SizedBox(height: 14),
       TextField(
         controller: _amount,
-        autofocus: true,
+        autofocus: s.dues > 0.5,
         keyboardType: TextInputType.number,
         style: TextStyle(color: pal.ink, fontSize: 22, fontWeight: FontWeight.w800),
         decoration: ThemeManager.field(Loc.t('Amount', 'رقم'), icon: Icons.payments_outlined),
@@ -556,8 +584,6 @@ class _PaymentFormState extends State<_PaymentForm> {
       ),
       const SizedBox(height: 10),
       DateField(label: Loc.t('Date', 'تاریخ'), value: _date, onChanged: (d) => setState(() => _date = d)),
-      const SizedBox(height: 10),
-      TextField(controller: _note, decoration: ThemeManager.field(Loc.t('Note (optional)', 'نوٹ (اختیاری)'), icon: Icons.notes)),
       const SizedBox(height: 18),
       GoldButton(label: Loc.t('RECEIVE PAYMENT', 'رقم وصول کریں'), icon: Icons.check_circle_outline, busy: _busy, onPressed: _save),
     ]);
