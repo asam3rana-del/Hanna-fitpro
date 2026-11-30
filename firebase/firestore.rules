@@ -1,53 +1,44 @@
 rules_version = '2';
 
-// Hanna Fitness — Firestore rules (mehfooz version: device join key).
+// Hanna Fitness — Firestore rules (Hanna Installment wala tareeqa: owner Firebase Console se device add karta hai).
 //
-//  gyms/<GYM-CODE>/_meta/join        { key }          — koi parh nahi sakta; sirf rules isay milate hain
-//  gyms/<GYM-CODE>/_devices/<uid>    { key, name… }   — sirf sahi Join Key wala device apna doc bana sakta hai
-//  gyms/<GYM-CODE>/<table>/<row id>                   — sirf register devices (jin ka _devices doc hai)
+//  gym_members/<Device ID>   { gym: "GYM-XXXX-XXXX", name: "Reception phone", owner: true }   <- Console se banayein
+//  gyms/<GYM-CODE>/<table>/<row id>                                                         <- app ka data
 //
-// Pehla device gym "claim" karta hai (naya key). Baqi devices ko owner se Join Key leni hoti hai.
-// Owner device hataye to key badal jati hai — hataya gaya device dobara nahi jur sakta.
+//  * Device ID: app > Settings > Cloud sync setup > "Device ID" (copy). Wahi document ID.
+//  * gym (string): wahi Gym Code jo app mein hai (bilkul ek jaisa, bade harf).
+//  * owner (boolean, sirf malik ke phone par): app se devices ki list dekh / hata sakta hai.
+//  App khud gym_members nahi likh sakti — API key aur Gym Code kisi ke paas hon tab bhi bina Console ke kuch nahi.
 //
-// Firebase Console > Firestore Database > Rules: yeh sab paste karein > Publish.
-// (PEHLE har phone / PC par nayi app laga kar ek dafa Sync karein, phir Publish — warna purani app ka sync rukega.)
+// Publish se PEHLE har device ka gym_members document bana lein, warna sync ruk jayega.
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function joinPath(gym) {
-      return /databases/$(database)/documents/gyms/$(gym)/_meta/join;
+    function memberDoc() {
+      return /databases/$(database)/documents/gym_members/$(request.auth.uid);
     }
 
-    function isDevice(gym) {
-      return request.auth != null
-        && exists(/databases/$(database)/documents/gyms/$(gym)/_devices/$(request.auth.uid));
+    function isMember(gym) {
+      return request.auth != null && exists(memberDoc()) && get(memberDoc()).data.gym == gym;
     }
 
-    function validKey() {
-      return request.resource.data.key is string && request.resource.data.key.size() >= 8;
+    function isOwnerOf(gym) {
+      return isMember(gym) && get(memberDoc()).data.get('owner', false) == true;
     }
 
-    match /gyms/{gym}/_meta/join {
-      // Naya gym: pehla device (doc pehle se ho to yeh "update" hai — neeche wala rule).
-      allow create: if request.auth != null && gym.size() >= 4 && validKey()
-        && request.resource.data.owner == request.auth.uid;
-      // Key badalna: sirf jura hua device, aur likhe ke usi ne badli.
-      allow update: if isDevice(gym) && validKey() && request.resource.data.rotated_by == request.auth.uid;
-      allow read, delete: if false;
-    }
-
-    match /gyms/{gym}/_devices/{uid} {
-      // Join: apna hi doc, sahi key ke saath.
-      allow create, update: if request.auth != null && request.auth.uid == uid
-        && exists(joinPath(gym))
-        && request.resource.data.key == get(joinPath(gym)).data.key;
-      // Apna doc har koi dekh sakta hai (register hun ya nahi); fehrist / hatana sirf jure devices.
+    match /gym_members/{uid} {
+      // Apna document har device dekh sakta hai (app batati hai "add hua ya nahi").
       allow get: if request.auth != null && request.auth.uid == uid;
-      allow read, delete: if isDevice(gym);
+      // Isi gym ke devices ki list: sirf isi gym ka member (query mein gym == apna gym).
+      allow list: if request.auth != null && exists(memberDoc()) && resource.data.gym == get(memberDoc()).data.gym;
+      // Hatana: sirf owner device, apne hi gym ka (khud ko nahi).
+      allow delete: if request.auth != null && request.auth.uid != uid && isOwnerOf(resource.data.gym);
+      // Banana / badalna: sirf Firebase Console (rules ke bahar).
+      allow create, update: if false;
     }
 
     match /gyms/{gym}/{table}/{rowId} {
-      allow read, write: if table != '_meta' && table != '_devices' && isDevice(gym);
+      allow read, write: if isMember(gym);
     }
 
     match /{document=**} {

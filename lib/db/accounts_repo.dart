@@ -288,12 +288,15 @@ class BalanceSheet {
     all.cashOut.forEach((k, v) => byMethod[k] = (byMethod[k] ?? 0) - v);
     byMethod.removeWhere((_, v) => v.abs() < 0.009);
 
-    // Stock: is tareekh tak ki qty x abhi ki khareed qeemat.
+    // Stock: is tareekh tak ki qty x us waqt ki khareed qeemat (us tareekh se pehle ki aakhri khareed; na ho to
+    // product ki qeemat) — purani tareekh ki balance sheet aaj ki qeemat se nahi badalti.
     final stockRows = await _db.rows(
-      'SELECT p.id, p.cost, COALESCE(SUM(sm.qty), 0) AS q FROM products p '
+      'SELECT p.id, COALESCE((SELECT x.cost FROM stock_moves x WHERE x.product_id = p.id AND x.deleted = 0 '
+      "AND x.kind = 'purchase' AND x.cost > 0 AND x.date <= ? ORDER BY x.date DESC, x.created_at DESC LIMIT 1), p.cost) AS cost, "
+      'COALESCE(SUM(sm.qty), 0) AS q FROM products p '
       'LEFT JOIN stock_moves sm ON sm.product_id = p.id AND sm.deleted = 0 AND sm.date <= ? '
       "WHERE p.deleted = 0 AND p.kind = 'item' GROUP BY p.id",
-      [asOf],
+      [asOf, asOf],
     );
     var stock = 0.0;
     for (final r in stockRows) {

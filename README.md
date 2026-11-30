@@ -62,17 +62,21 @@ App ID: `com.hannasolutions.fitness` (Hanna POS ke saath alag install hoti hai).
 2. **Firestore Database** > Create > **Rules** mein `firebase/firestore.rules` paste > Publish.
 3. **Authentication** > Sign-in method > **Anonymous** ON.
 4. Project settings > Android app add karein (`com.hannasolutions.fitness`) > `google-services.json` download.
-5. Pehla device: More > Settings > **Cloud sync setup** > JSON paste > **Gym Code** (🎲 se mazboot) > Save & Sync.
-   Usay ek **Join Key** milegi (ABCDE-FGHJK).
-6. Doosre phone / PC par: wahi JSON + wahi Gym Code + **Join Key** > Save & Sync.
+5. Har phone / PC: More > Settings > **Cloud sync setup** > JSON paste > wahi **Gym Code** (🎲 se mazboot) > Save & Sync.
+   Wahan **Device ID** dikhegi (copy button).
+6. Firebase Console > Firestore Database > collection **gym_members** > Add document (har device ke liye ek dafa):
+   - Document ID = us device ki **Device ID**
+   - field `gym` (string) = Gym Code (bilkul wahi, bade harf)
+   - field `name` (string) = "Reception phone" waghera (ikhtiyari)
+   - malik ke phone par field `owner` (boolean) = **true** (app se devices dekh / hata sakta hai)
+7. Device par dobara Sync. Tafseel: `docs/CLOUD_SYNC_SETUP.md`.
 
-### Hifazat (Join Key)
-- Sirf register devices hi data parh / likh sakte hain (Firestore rules). Firebase file aur Gym Code kisi ke haath lag
-  bhi jayein to Join Key ke baghair kuch nahi khulta.
-- Owner: Cloud sync setup > **Connected devices** > gum phone / chhor jane wale staff ka device **Remove** — wo fauran
-  sync se bahar aur Join Key badal jati hai.
-- **Purane gym par update:** pehle har phone / PC par nayi app laga kar sync karein. Pehla updated device gym claim
-  karta hai (Join Key us ke paas); baqi devices par wo key daalein. Sab jur jayein, PHIR naye rules Publish karein.
+### Hifazat (Hanna Installment wala tareeqa)
+- App khud `gym_members` nahi likh sakti — Firebase file aur Gym Code kisi ke paas hon tab bhi jab tak malik Console
+  mein us ki Device ID add na kare, kuch nahi khulta.
+- Gum phone / chhor jane wala staff: Console se us ka `gym_members` document delete (ya owner phone > Cloud sync setup >
+  Devices > Remove).
+- Rules publish karne se **pehle** har device ka document bana lein.
 
 ### Hisaab kitaab (More > Accounts)
 - **Daily Summary** (aaj ya koi bhi din): sale, sale return, fees, refund, kharche, khareed, munafa, galle mein kitna

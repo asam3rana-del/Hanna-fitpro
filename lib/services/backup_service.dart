@@ -33,7 +33,44 @@ class BackupService {
       await db.rawQuery('PRAGMA wal_checkpoint(FULL)');
     } catch (_) {}
     final src = File(await GymDb.instance.path);
-    return src.copy(targetPath);
+    final out = await src.copy(targetPath);
+    // Copy sahi bani? (adhoori / kharab backup ka pata baad mein restore par chalna bura hai)
+    final problem = await checkBackupFile(out);
+    if (problem != null) {
+      try {
+        await out.delete();
+      } catch (_) {}
+      throw StateError('Backup check failed: $problem');
+    }
+    return out;
+  }
+
+  /// Backup file ki jaanch: SQLite hai, Hanna Fitness ki tables hain, `PRAGMA integrity_check` = ok, aur
+  /// is app se naye version ki nahi. null = theek, warna wajah.
+  static Future<String?> checkBackupFile(File f) async {
+    try {
+      final raf = await f.open();
+      final head = await raf.read(16);
+      await raf.close();
+      if (String.fromCharCodes(head.take(15)) != 'SQLite format 3') return 'not a database file';
+      final db = await openDatabase(f.path, readOnly: true, singleInstance: false);
+      try {
+        final t = (await db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'")).map((r) => '${r['name']}').toSet();
+        for (final need in ['members', 'memberships', 'payments', 'settings']) {
+          if (!t.contains(need)) return 'missing table $need';
+        }
+        final ok = await db.rawQuery('PRAGMA integrity_check');
+        final first = ok.isEmpty ? '' : '${ok.first.values.first}';
+        if (first.toLowerCase() != 'ok') return 'damaged file ($first)';
+        final v = await db.getVersion();
+        if (v > GymDb.schemaVersion) return 'made by a newer app version — update the app first';
+        return null;
+      } finally {
+        await db.close();
+      }
+    } catch (e) {
+      return '$e';
+    }
   }
 
   /// Backup file bana kar share (phone) ya "Save as" (PC). Wapas: user ke liye message.
@@ -57,16 +94,23 @@ class BackupService {
     final path = res?.files.single.path;
     if (path == null) return null;
     final file = File(path);
-    if (!await _looksValid(file)) {
-      return 'This file is not a Hanna Fitness backup';
+    final problem = await checkBackupFile(file);
+    if (problem != null) {
+      return 'This file cannot be restored: $problem';
     }
-    // Pehle maujooda data ki hifazati copy.
+    // Pehle maujooda data ki hifazati copy (restore bigre to isi se wapas).
+    File? safety;
     try {
       final dir = await _autoDir();
-      await _snapshot(p.join(dir.path, 'before-restore-${_stamp()}.hfbackup'));
+      safety = await _snapshot(p.join(dir.path, 'before-restore-${_stamp()}.hfbackup'));
     } catch (_) {}
     await GymDb.instance.close();
-    await file.copy(await GymDb.instance.path);
+    try {
+      await file.copy(await GymDb.instance.path);
+    } catch (e) {
+      await GymDb.instance.database;
+      return 'Restore failed: $e';
+    }
     // Kisi purane WAL / journal ka asar na rahe.
     for (final ext in ['-wal', '-shm', '-journal']) {
       final f = File('${await GymDb.instance.path}$ext');
@@ -76,31 +120,21 @@ class BackupService {
         } catch (_) {}
       }
     }
-    await GymDb.instance.database; // dobara kholo
+    try {
+      await GymDb.instance.database; // dobara kholo (purana backup ho to yahin update / migrate)
+    } catch (e) {
+      // Na khula: pehle wala data wapas.
+      await GymDb.instance.close();
+      if (safety != null) await safety.copy(await GymDb.instance.path);
+      await GymDb.instance.database;
+      return 'Restore failed, your previous data is back: $e';
+    }
     await GymSettings.load();
     PhotoService.clearAll();
     await GymSync.resetMarkers();
     GymDb.instance.notifyChanged();
     await Audit.log('restore');
     return 'Restore complete ✓';
-  }
-
-  static Future<bool> _looksValid(File f) async {
-    try {
-      final raf = await f.open();
-      final head = await raf.read(16);
-      await raf.close();
-      if (String.fromCharCodes(head.take(15)) != 'SQLite format 3') return false;
-      final db = await openDatabase(f.path, readOnly: true, singleInstance: false);
-      try {
-        final r = await db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'members'");
-        return r.isNotEmpty;
-      } finally {
-        await db.close();
-      }
-    } catch (_) {
-      return false;
-    }
   }
 
   static Future<Directory> _autoDir() async {

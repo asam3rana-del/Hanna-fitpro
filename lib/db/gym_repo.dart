@@ -297,12 +297,17 @@ class PaymentRepo {
   }) async {
     Perm.require(Perm.canRefund, 'refund');
     if (p.isRefund) throw ArgumentError('Cannot refund a refund');
-    final left = p.amount - await refundedFor(p.id);
-    if (amount <= 0 || amount > left + 0.009) {
-      throw ArgumentError('Refund must be between 1 and ${left.toStringAsFixed(0)}');
-    }
     final receipt = await nextReceiptNo();
-    final id = await _db.insert('payments', {
+    final msId = p.membershipId;
+    // Jaanch + entry + fee kam: sab ek transaction mein (do dafa dabane se double refund nahi).
+    final id = await _db.atomic((tx) async {
+      final done = await tx.sum(
+          "SELECT COALESCE(SUM(-amount), 0) FROM payments WHERE ref_id = ? AND kind = 'refund' AND deleted = 0", [p.id]);
+      final left = p.amount - done;
+      if (amount <= 0 || amount > left + 0.009) {
+        throw ArgumentError('Refund must be between 1 and ${left.toStringAsFixed(0)}');
+      }
+      final rid = await tx.insert('payments', {
       'member_id': p.memberId,
       'membership_id': p.membershipId,
       'amount': -amount,
@@ -313,14 +318,15 @@ class PaymentRepo {
       'received_by': Session.displayName.isEmpty ? (Session.username ?? '') : Session.displayName,
       'kind': 'refund',
       'ref_id': p.id,
-    });
-    final msId = p.membershipId;
-    if (adjustFee && msId != null) {
-      final ms = await MembershipRepo.get(msId);
-      if (ms != null) {
-        await _db.update('memberships', msId, {'total': (ms.total - amount).clamp(0, double.infinity).toDouble()});
+      });
+      if (adjustFee && msId != null) {
+        final ms = await tx.rows('SELECT total FROM memberships WHERE id = ? AND deleted = 0', [msId]);
+        if (ms.isNotEmpty) {
+          await tx.update('memberships', msId, {'total': (mDbl(ms.first, 'total') - amount).clamp(0, double.infinity).toDouble()});
+        }
       }
-    }
+      return rid;
+    });
     final r = await get(id);
     await Audit.log('refund', entity: 'payments', entityId: id,
         summary: '${p.receiptNo} · ${p.memberCode} ${p.memberName}${reason.isEmpty ? '' : ' · $reason'}', amount: amount);

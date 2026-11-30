@@ -378,27 +378,32 @@ class FirestoreRest {
 
   // -------------------------------------------------------------- firestore
 
-  /// `parent/collection` mein `server_at > afterMicros` wale docs, server_at ki tarteeb se, [limit] tak.
-  Future<List<RestDoc>> queryAfter(String parentPath, String collection, int afterMicros, int limit) async {
+  /// `parent/collection` mein (server_at, doc) > (afterMicros, afterId) wale docs, isi tarteeb se, [limit] tak.
+  /// [afterId] khali = sirf server_at > afterMicros.
+  Future<List<RestDoc>> queryAfter(String parentPath, String collection, int afterMicros, int limit, {String afterId = ''}) async {
     final c = await _config();
     final body = {
       'structuredQuery': {
         'from': [
           {'collectionId': collection}
         ],
-        'where': {
-          'fieldFilter': {
-            'field': {'fieldPath': 'server_at'},
-            'op': 'GREATER_THAN',
-            'value': {'timestampValue': microsToRfc3339(afterMicros)},
-          }
-        },
         'orderBy': [
           {
             'field': {'fieldPath': 'server_at'},
             'direction': 'ASCENDING'
+          },
+          {
+            'field': {'fieldPath': '__name__'},
+            'direction': 'ASCENDING'
           }
         ],
+        'startAt': {
+          'values': [
+            {'timestampValue': microsToRfc3339(afterMicros)},
+            if (afterId.isNotEmpty) {'referenceValue': docName(c.projectId, '$parentPath/$collection/$afterId')},
+          ],
+          'before': false,
+        },
         'limit': limit,
       }
     };
@@ -453,7 +458,35 @@ extension FirestoreRestDocs on FirestoreRest {
     return docs is List ? [for (final d in docs) if (d is Map) RestDoc.fromJson(d)] : <RestDoc>[];
   }
 
-  /// Poora document likho (server_at ke baghair) — join / devices ke liye.
+  /// Jarr ki collection mein `field == value` (gym_members ke liye).
+  Future<List<RestDoc>> queryEq(String collection, String field, String value) async {
+    final c = await _config();
+    final r = await _send('POST', Uri.parse('${_root(c.projectId)}:runQuery'),
+        body: jsonEncode({
+          'structuredQuery': {
+            'from': [
+              {'collectionId': collection}
+            ],
+            'where': {
+              'fieldFilter': {
+                'field': {'fieldPath': field},
+                'op': 'EQUAL',
+                'value': {'stringValue': value},
+              }
+            },
+            'limit': 200,
+          }
+        }));
+    final out = <RestDoc>[];
+    if (r is List) {
+      for (final item in r) {
+        if (item is Map && item['document'] is Map) out.add(RestDoc.fromJson(item['document'] as Map));
+      }
+    }
+    return out;
+  }
+
+  /// Poora document likho (server_at ke baghair).
   Future<void> setDoc(String path, Map<String, Object?> data) async {
     final c = await _config();
     await _send('POST', Uri.parse('${_root(c.projectId)}:commit'),

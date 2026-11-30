@@ -208,9 +208,10 @@ class ShopRepo {
       throw ArgumentError('Choose the supplier (to reduce what you owe)');
     }
     if (qty <= 0) throw ArgumentError('Quantity must be more than 0');
-    final stock = (await stockMap())[productId] ?? 0;
-    if (qty > stock + 0.0001) throw ArgumentError('Only ${_q(stock)} in stock');
-    await _db.insert('stock_moves', {
+    await _db.atomic((tx) async {
+      final stock = await tx.sum('SELECT COALESCE(SUM(qty), 0) FROM stock_moves WHERE product_id = ? AND deleted = 0', [productId]);
+      if (qty > stock + 0.0001) throw ArgumentError('Only ${_q(stock)} in stock');
+      await tx.insert('stock_moves', {
       'product_id': productId,
       'qty': -qty,
       'kind': 'purchase_return',
@@ -223,6 +224,7 @@ class ShopRepo {
       'paid': -back, // manfi = paisa wapas aaya
       'method': method,
       'note': note,
+      });
     });
     final pr = await _db.byId('products', productId);
     await Audit.log('purchase_return', entity: 'products', entityId: productId,
@@ -490,7 +492,22 @@ class ShopRepo {
         'ref_id': s.id,
       }
     ));
-    await _db.insertAll(rows);
+    // Dobara jaancho aur likho EK transaction mein (do device / double tap se zyada return nahi).
+    await _db.atomic((tx) async {
+      final now = await tx.rows(
+        'SELECT si.ref_id AS k, COALESCE(SUM(-si.qty), 0) AS q FROM sale_items si JOIN sales s ON s.id = si.sale_id '
+        "WHERE s.ref_id = ? AND s.kind = 'return' AND s.deleted = 0 AND s.status != 'void' AND si.deleted = 0 GROUP BY si.ref_id",
+        [s.id],
+      );
+      final already = {for (final r in now) mStr(r, 'k'): mDbl(r, 'q')};
+      for (final it in items) {
+        final q = qtyByItem[it.id] ?? 0;
+        if (q > 0 && q > it.qty - (already[it.id] ?? 0) + 0.0001) throw ArgumentError('${it.name}: already returned');
+      }
+      for (final (table, values) in rows) {
+        await tx.insert(table, values);
+      }
+    });
     final r = await sale(retId);
     await Audit.log('sale_return', entity: 'sales', entityId: retId,
         summary: '${s.receiptNo} → ${r!.receiptNo}${restock ? '' : ' (damaged)'}${reason.isEmpty ? '' : ' · $reason'}', amount: value);

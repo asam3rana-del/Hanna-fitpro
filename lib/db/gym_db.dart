@@ -279,6 +279,16 @@ class GymDb {
     return ids;
   }
 
+  /// Kai kaam EK transaction mein, jaanch samait (maslan refund: "kitna baqi" dekho + entry + fee kam). Do kaam
+  /// ek saath (do button / double tap) aayen to SQLite inhein ek ke baad ek chalata hai — dono purani ginti par
+  /// faisla nahi kar sakte. Ghalti par kuch bhi save nahi hota.
+  Future<T> atomic<T>(Future<T> Function(GymTx tx) body) async {
+    final db = await database;
+    final r = await db.transaction((txn) => body(GymTx(txn)));
+    notifyChanged();
+    return r;
+  }
+
   /// Maujooda row ke kuch fields badlo.
   Future<void> update(String table, String id, Map<String, Object?> values) async {
     final db = await database;
@@ -349,3 +359,42 @@ int? mIntN(Map<String, Object?> m, String k) {
 }
 
 bool mBool(Map<String, Object?> m, String k) => mInt(m, k) != 0;
+
+
+/// [GymDb.atomic] ke andar ke kaam.
+class GymTx {
+  GymTx(this.txn);
+  final Transaction txn;
+
+  Future<String> insert(String table, Map<String, Object?> values) async {
+    final now = GymDb.nowMs();
+    final row = Map<String, Object?>.from(values);
+    final given = row['id'];
+    final id = (given is String && given.isNotEmpty) ? given : GymDb.newId();
+    row['id'] = id;
+    row['created_at'] = now;
+    row['updated_at'] = now;
+    row['deleted'] = 0;
+    row['dirty'] = 1;
+    await txn.insert(table, row, conflictAlgorithm: ConflictAlgorithm.replace);
+    return id;
+  }
+
+  Future<void> update(String table, String id, Map<String, Object?> values) async {
+    final row = Map<String, Object?>.from(values)
+      ..remove('id')
+      ..remove('created_at');
+    row['updated_at'] = GymDb.nowMs();
+    row['dirty'] = 1;
+    await txn.update(table, row, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<double> sum(String sql, [List<Object?> args = const []]) async {
+    final r = await txn.rawQuery(sql, args);
+    if (r.isEmpty) return 0;
+    final v = r.first.values.first;
+    return v is num ? v.toDouble() : 0;
+  }
+
+  Future<List<Map<String, Object?>>> rows(String sql, [List<Object?> args = const []]) => txn.rawQuery(sql, args);
+}

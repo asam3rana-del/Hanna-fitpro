@@ -39,18 +39,11 @@ void main() {
     });
   });
 
-  group('join key', () {
-    test('new keys are 10 chars from the safe alphabet', () {
-      final a = GymSync.newJoinKey();
-      final b = GymSync.newJoinKey();
-      expect(a.length, 10);
-      expect(RegExp(r'^[A-HJ-NP-Z2-9]{10}$').hasMatch(a), isTrue);
-      expect(a == b, isFalse);
-    });
-
-    test('typed key is cleaned and shown grouped', () {
-      expect(GymSync.cleanJoinKey(' abcde-fghjk '), 'ABCDEFGHJK');
-      expect(GymSync.prettyJoinKey('ABCDEFGHJK'), 'ABCDE-FGHJK');
+  group('device approval', () {
+    test('not-added message tells the Device ID and the collection', () {
+      final m = GymSync.notAddedMessage('abc123UID');
+      expect(m, contains('abc123UID'));
+      expect(m, contains('gym_members'));
     });
   });
 
