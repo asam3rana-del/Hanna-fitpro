@@ -11,16 +11,116 @@ import '../utils/loc.dart';
 import '../widgets/ui.dart';
 
 /// Nayi / renew membership (+ saath hi fees). Wapas: true agar save hui.
+/// Monthly / admission / trainer fee ek saath ya alag: bill(s) banao aur [paid] ek raseed par wasool karo.
+/// Naya member form aur "Agli fees / Tajdeed" sheet dono yahi use karte hain.
+Future<({String? membershipId, Payment? payment, String? error})> chargeMemberFees({
+  required String memberId,
+  required bool monthly,
+  Plan? plan,
+  required DateTime start,
+  required DateTime end,
+  double monthlyFee = 0,
+  double admissionFee = 0,
+  bool trainer = false,
+  String? trainerId,
+  String trainerName = '',
+  double trainerFee = 0,
+  double discount = 0,
+  double paid = 0,
+  String method = 'Cash',
+  String note = '',
+}) async {
+  if (!monthly && admissionFee <= 0 && !trainer) {
+    return (membershipId: null, payment: null, error: Loc.t('Choose what to charge', 'چنیں کیا وصول کرنا ہے'));
+  }
+  if ((monthly || trainer) && end.isBefore(start)) {
+    return (membershipId: null, payment: null, error: Loc.t('End date is before start date', 'آخری تاریخ شروع سے پہلے ہے'));
+  }
+  if (trainer && trainerFee <= 0) {
+    return (membershipId: null, payment: null, error: Loc.t('Enter the trainer fee', 'ٹرینر فیس لکھیں'));
+  }
+  final names = <String>[
+    if (monthly) plan?.name ?? Loc.t('Custom', 'کسٹم'),
+    if (trainer) trainerName.isEmpty ? Loc.t('Trainer fee', 'ٹرینر فیس') : Loc.t('Trainer: $trainerName', 'ٹرینر: $trainerName'),
+    if (admissionFee > 0) Loc.t('Admission fee', 'داخلہ فیس'),
+  ];
+  String? msId;
+  String? error;
+  try {
+    // Rayat (discount) aur admission pehli entry ke saath.
+    var discountLeft = discount;
+    var admissionLeft = admissionFee;
+    if (monthly) {
+      final d = discountLeft.clamp(0, monthlyFee + admissionLeft).toDouble();
+      msId = await MembershipRepo.create(
+        memberId: memberId,
+        plan: plan,
+        planName: plan?.name ?? Loc.t('Custom', 'کسٹم'),
+        kind: (plan?.kind == 'pt') ? 'gym' : (plan?.kind ?? 'gym'),
+        start: start,
+        end: end,
+        price: monthlyFee,
+        admissionFee: admissionLeft,
+        discount: d,
+        note: note,
+      );
+      discountLeft -= d;
+      admissionLeft = 0;
+    }
+    if (trainer) {
+      final d = discountLeft.clamp(0, trainerFee + admissionLeft).toDouble();
+      final id = await MembershipRepo.create(
+        memberId: memberId,
+        planName: trainerName.isEmpty ? 'Personal Training' : 'Personal Training · $trainerName',
+        kind: 'pt',
+        trainerId: trainerId,
+        start: start,
+        end: end,
+        price: trainerFee,
+        admissionFee: admissionLeft,
+        discount: d,
+        note: note,
+      );
+      msId ??= id;
+      discountLeft -= d;
+      admissionLeft = 0;
+    }
+    if (admissionLeft > 0) {
+      msId = await MembershipRepo.chargeAdmission(
+        memberId: memberId,
+        amount: admissionLeft,
+        discount: discountLeft.clamp(0, admissionLeft).toDouble(),
+        note: note,
+      );
+    }
+  } catch (e) {
+    error = e is ArgumentError ? '${e.message}' : '$e';
+    if (msId == null) return (membershipId: null, payment: null, error: error);
+  }
+  Payment? payment;
+  if (paid > 0) {
+    try {
+      payment = await PaymentRepo.create(memberId: memberId, membershipId: msId, amount: paid, method: method, note: names.join(' + '));
+    } catch (e) {
+      // Bill ban chuka; raqam baad mein "Baqaya wasool" se.
+      error = e is ArgumentError ? '${e.message}' : '$e';
+    }
+  }
+  return (membershipId: msId, payment: payment, error: error);
+}
+
 Future<bool> showNewMembershipSheet(BuildContext context, String memberId) async {
   final s = await MemberRepo.summary(memberId);
+  await PlanRepo.removeDuplicates();
   final plans = await PlanRepo.all(activeOnly: true);
   final trainers = await TrainerRepo.all(activeOnly: true);
   final previous = await MembershipRepo.forMember(memberId);
+  final admitted = await MembershipRepo.admissionCharged(memberId);
   if (s == null || !context.mounted) return false;
   final r = await showGymSheet<Object>(
     context,
     title: previous.isEmpty ? Loc.t('New membership', 'نئی ممبرشپ') : Loc.t('Renew membership', 'ممبرشپ تجدید'),
-    builder: (ctx) => _MembershipForm(summary: s, plans: plans, trainers: trainers, firstTime: previous.isEmpty),
+    builder: (ctx) => _MembershipForm(summary: s, plans: plans, trainers: trainers, firstTime: !admitted),
   );
   if (r is Payment) {
     final ms = r.membershipId == null ? null : await MembershipRepo.get(r.membershipId!);
@@ -56,6 +156,11 @@ class _MembershipFormState extends State<_MembershipForm> {
   String? _trainerId;
   bool _busy = false;
   bool _paidTouched = false;
+  // Kya kya wasool karna hai — alag alag bhi, ikatha bhi.
+  bool _withMonthly = true;
+  late bool _withAdmission;
+  bool _withTrainer = false;
+  final _trainerFee = TextEditingController();
 
   @override
   void initState() {
@@ -65,16 +170,19 @@ class _MembershipFormState extends State<_MembershipForm> {
     final curEnd = Fmt.parseYmd(cur.endDate);
     _start = (curEnd != null && cur.daysLeft >= 0) ? curEnd.add(const Duration(days: 1)) : Fmt.today();
     _trainerId = cur.member.trainerId;
-    if (widget.firstTime && GymSettings.admissionFee > 0) {
+    if (GymSettings.admissionFee > 0) {
       _admission.text = Fmt.number(GymSettings.admissionFee).replaceAll(',', '');
     }
-    final firstGym = widget.plans.where((p) => p.kind == 'gym').toList();
+    _withAdmission = widget.firstTime && GymSettings.admissionFee > 0;
+    final ptPlans = widget.plans.where((p) => p.kind == 'pt').toList();
+    if (ptPlans.isNotEmpty) _trainerFee.text = ptPlans.first.price.toStringAsFixed(0);
+    final firstGym = widget.plans.where((p) => p.kind != 'pt').toList();
     _choose(firstGym.isNotEmpty ? firstGym.first : (widget.plans.isNotEmpty ? widget.plans.first : null));
   }
 
   @override
   void dispose() {
-    for (final c in [_price, _admission, _discount, _paid, _note]) {
+    for (final c in [_price, _admission, _discount, _paid, _note, _trainerFee]) {
       c.dispose();
     }
     super.dispose();
@@ -91,57 +199,62 @@ class _MembershipFormState extends State<_MembershipForm> {
     _syncPaid();
   }
 
+  double get _feePart => _withMonthly ? Fmt.toDouble(_price.text) : 0;
+  double get _admissionPart => _withAdmission ? Fmt.toDouble(_admission.text) : 0;
+  double get _trainerPart => _withTrainer ? Fmt.toDouble(_trainerFee.text) : 0;
+  bool get _needsDates => _withMonthly || _withTrainer;
+
   double get _total =>
-      (Fmt.toDouble(_price.text) + Fmt.toDouble(_admission.text) - Fmt.toDouble(_discount.text)).clamp(0, double.infinity).toDouble();
+      (_feePart + _admissionPart + _trainerPart - Fmt.toDouble(_discount.text)).clamp(0, double.infinity).toDouble();
+
+  void _toggle(void Function() f) => setState(() {
+        f();
+        _syncPaid();
+      });
+
+  String _trainerNameOf(String? id) => widget.trainers.where((t) => t.id == id).map((t) => t.name).firstOrNull ?? '';
 
   void _syncPaid() {
     if (!_paidTouched) _paid.text = _total.toStringAsFixed(0);
   }
 
   Future<void> _save() async {
-    final name = _plan?.name ?? Loc.t('Custom', 'کسٹم');
-    if (_end.isBefore(_start)) {
+    if (!_withMonthly && !_withAdmission && !_withTrainer) {
+      toast(context, Loc.t('Choose what to charge', 'چنیں کیا وصول کرنا ہے'));
+      return;
+    }
+    if (_needsDates && _end.isBefore(_start)) {
       toast(context, Loc.t('End date is before start date', 'آخری تاریخ شروع سے پہلے ہے'));
       return;
     }
-    setState(() => _busy = true);
-    final String msId;
-    try {
-      msId = await MembershipRepo.create(
-      memberId: widget.summary.member.id,
-      plan: _plan,
-      planName: name,
-      kind: _plan?.kind ?? 'gym',
-      trainerId: (_plan?.kind == 'pt') ? _trainerId : null,
-      start: _start,
-      end: _end,
-      price: Fmt.toDouble(_price.text),
-      admissionFee: Fmt.toDouble(_admission.text),
-      discount: Fmt.toDouble(_discount.text),
-      note: _note.text.trim(),
-    );
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      toast(context, e is ArgumentError ? '${e.message}' : '$e');
+    if (_withTrainer && _trainerPart <= 0) {
+      toast(context, Loc.t('Enter the trainer fee', 'ٹرینر فیس لکھیں'));
       return;
     }
-    final paid = Fmt.toDouble(_paid.text);
-    Payment? payment;
-    if (paid > 0) {
-      try {
-        payment = await PaymentRepo.create(
-          memberId: widget.summary.member.id,
-          membershipId: msId,
-          amount: paid,
-          method: _method,
-          note: name,
-        );
-      } catch (e) {
-        // Membership ban chuki; payment baad mein "Fee lein" se. Ghalti dikhao.
-        if (mounted) toast(context, e is ArgumentError ? '${e.message}' : '$e');
-      }
+    setState(() => _busy = true);
+    final r = await chargeMemberFees(
+      memberId: widget.summary.member.id,
+      monthly: _withMonthly,
+      plan: _plan,
+      start: _start,
+      end: _end,
+      monthlyFee: _feePart,
+      admissionFee: _admissionPart,
+      trainer: _withTrainer,
+      trainerId: _trainerId,
+      trainerName: _trainerNameOf(_trainerId),
+      trainerFee: _trainerPart,
+      discount: Fmt.toDouble(_discount.text),
+      paid: Fmt.toDouble(_paid.text),
+      method: _method,
+      note: _note.text.trim(),
+    );
+    if (r.error != null && mounted) toast(context, r.error!);
+    if (r.membershipId == null) {
+      if (mounted) setState(() => _busy = false);
+      return;
     }
+    final payment = r.payment;
     if (!mounted) return;
     // Sheet band; receipt bahar wala function dikhata hai (is sheet ka context ab nahi rahega).
     Navigator.pop<Object>(context, payment ?? true);
@@ -149,7 +262,7 @@ class _MembershipFormState extends State<_MembershipForm> {
 
   @override
   Widget build(BuildContext context) {
-    final gymPlans = widget.plans;
+    final gymPlans = widget.plans.where((p) => p.kind != 'pt').toList();
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Row(children: [
         MemberAvatar(memberId: widget.summary.member.id, name: widget.summary.member.name, hasPhoto: widget.summary.hasPhoto, size: 40),
@@ -166,6 +279,38 @@ class _MembershipFormState extends State<_MembershipForm> {
           ]),
         ),
       ]),
+      const SizedBox(height: 16),
+      Text(Loc.t('What to charge', 'کیا وصول کرنا ہے'), style: TextStyle(color: pal.muted, fontSize: 12.5)),
+      const SizedBox(height: 8),
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        FilterChip(
+          label: Text(Loc.t('Monthly fee', 'ماہانہ فیس')),
+          selected: _withMonthly,
+          onSelected: (v) => _toggle(() => _withMonthly = v),
+        ),
+        FilterChip(
+          label: Text(Loc.t('Admission fee', 'داخلہ فیس')),
+          selected: _withAdmission,
+          onSelected: (v) => _toggle(() => _withAdmission = v),
+        ),
+        FilterChip(
+          label: Text(Loc.t('Trainer fee', 'ٹرینر فیس')),
+          selected: _withTrainer,
+          onSelected: (v) => _toggle(() => _withTrainer = v),
+        ),
+      ]),
+      Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Text(Loc.t('Tick one or more — they are received together on one receipt.', 'ایک یا زیادہ چنیں — سب ایک ہی رسید پر اکٹھے وصول ہوں گے۔'),
+            style: TextStyle(color: pal.muted, fontSize: 11.5)),
+      ),
+      if (!widget.firstTime && _withAdmission)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(Loc.t('Admission fee was already charged to this member before.', 'اس ممبر سے داخلہ فیس پہلے لگ چکی ہے۔'),
+              style: TextStyle(color: pal.amber, fontWeight: FontWeight.w600, fontSize: 12.5)),
+        ),
+      if (_withMonthly) ...[
       const SizedBox(height: 16),
       Text(Loc.t('Choose plan', 'پلان چنیں'), style: TextStyle(color: pal.muted, fontSize: 12.5)),
       const SizedBox(height: 8),
@@ -202,6 +347,8 @@ class _MembershipFormState extends State<_MembershipForm> {
           ),
         ),
       ]),
+      ],
+      if (_needsDates) ...[
       const SizedBox(height: 16),
       Row(children: [
         Expanded(
@@ -218,7 +365,8 @@ class _MembershipFormState extends State<_MembershipForm> {
         const SizedBox(width: 10),
         Expanded(child: DateField(label: Loc.t('Valid till', 'آخری دن'), value: _end, onChanged: (d) => setState(() => _end = d))),
       ]),
-      if (_plan?.kind == 'pt' && widget.trainers.isNotEmpty) ...[
+      ],
+      if (_withTrainer) ...[
         const SizedBox(height: 12),
         DropdownButtonFormField<String?>(
           value: widget.trainers.any((t) => t.id == _trainerId) ? _trainerId : null,
@@ -231,18 +379,27 @@ class _MembershipFormState extends State<_MembershipForm> {
           ],
           onChanged: (v) => setState(() => _trainerId = v),
         ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _trainerFee,
+          keyboardType: TextInputType.number,
+          onChanged: (_) => setState(_syncPaid),
+          decoration: ThemeManager.field(Loc.t('Trainer fee', 'ٹرینر فیس'), icon: Icons.sports_gymnastics),
+        ),
       ],
       const SizedBox(height: 12),
       Row(children: [
+        if (_withMonthly)
         Expanded(
           child: TextField(
             controller: _price,
             keyboardType: TextInputType.number,
             onChanged: (_) => setState(_syncPaid),
-            decoration: ThemeManager.field(Loc.t('Fee', 'فیس'), icon: Icons.sell_outlined),
+            decoration: ThemeManager.field(Loc.t('Monthly fee', 'ماہانہ فیس'), icon: Icons.sell_outlined),
           ),
         ),
-        const SizedBox(width: 10),
+        if (_withMonthly && _withAdmission) const SizedBox(width: 10),
+        if (_withAdmission)
         Expanded(
           child: TextField(
             controller: _admission,
@@ -290,7 +447,11 @@ class _MembershipFormState extends State<_MembershipForm> {
       const SizedBox(height: 10),
       TextField(controller: _note, decoration: ThemeManager.field(Loc.t('Note (optional)', 'نوٹ (اختیاری)'), icon: Icons.notes)),
       const SizedBox(height: 18),
-      GoldButton(label: Loc.t('SAVE MEMBERSHIP', 'ممبرشپ محفوظ کریں'), icon: Icons.workspace_premium, busy: _busy, onPressed: _save),
+      GoldButton(
+          label: Loc.t('SAVE & RECEIVE', 'محفوظ کریں اور وصول کریں'),
+          icon: Icons.workspace_premium,
+          busy: _busy,
+          onPressed: _save),
     ]);
   }
 }

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../db/gym_repo.dart';
+import '../db/user_repository.dart';
 import '../models/models.dart';
 import '../services/photo_service.dart';
 import '../theme/theme_manager.dart';
@@ -14,6 +15,7 @@ import '../utils/loc.dart';
 import '../widgets/contact_pick_button.dart';
 import '../widgets/ui.dart';
 import 'member_profile_screen.dart';
+import 'membership_sheets.dart';
 
 /// Naya member / member ki tafseel badlo.
 class MemberFormScreen extends StatefulWidget {
@@ -61,6 +63,20 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
   bool _busy = false;
   List<Trainer> _trainers = [];
 
+  // ---- Naya member: plan aur fees isi form mein (monthly / admission / trainer).
+  List<Plan> _plans = [];
+  Plan? _plan;
+  bool _withMonthly = true;
+  bool _withAdmission = false;
+  bool _withTrainer = false;
+  bool _paidTouched = false;
+  String _method = 'Cash';
+  final _fee = TextEditingController();
+  final _admFee = TextEditingController();
+  final _trFee = TextEditingController();
+  final _disc = TextEditingController();
+  final _paidCtl = TextEditingController();
+
   bool get _editing => widget.member != null;
 
   static const _bloods = ['', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
@@ -100,11 +116,50 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
     TrainerRepo.all(activeOnly: true).then((t) {
       if (mounted) setState(() => _trainers = t);
     });
+    if (!_editing) {
+      if (GymSettings.admissionFee > 0) {
+        _withAdmission = true;
+        _admFee.text = GymSettings.admissionFee.toStringAsFixed(0);
+      }
+      PlanRepo.removeDuplicates().then((_) => PlanRepo.all(activeOnly: true)).then((all) {
+        if (!mounted) return;
+        setState(() {
+          _plans = all.where((p) => p.kind != 'pt').toList();
+          final pt = all.where((p) => p.kind == 'pt').toList();
+          if (pt.isNotEmpty) _trFee.text = pt.first.price.toStringAsFixed(0);
+          _pickPlan(_plans.isNotEmpty ? _plans.first : null);
+        });
+      });
+    }
   }
+
+  void _pickPlan(Plan? p) {
+    _plan = p;
+    if (p != null) _fee.text = p.price.toStringAsFixed(0);
+    _syncPaid();
+  }
+
+  DateTime get _feeEnd {
+    final p = _plan;
+    return p == null ? Fmt.addMonths(_joined, 1).subtract(const Duration(days: 1)) : Fmt.planEnd(_joined, p.durationValue, p.durationUnit);
+  }
+
+  double get _feeTotal => ((_withMonthly ? Fmt.toDouble(_fee.text) : 0) +
+          (_withAdmission ? Fmt.toDouble(_admFee.text) : 0) +
+          (_withTrainer ? Fmt.toDouble(_trFee.text) : 0) -
+          Fmt.toDouble(_disc.text))
+      .clamp(0, double.infinity)
+      .toDouble();
+
+  void _syncPaid() {
+    if (!_paidTouched) _paidCtl.text = _feeTotal.toStringAsFixed(0);
+  }
+
+  bool get _chargesAny => _withMonthly || (_withAdmission && Fmt.toDouble(_admFee.text) > 0) || _withTrainer;
 
   @override
   void dispose() {
-    for (final c in [_name, _phone, _code, _cnic, _address, _emName, _emPhone, _height, _notes]) {
+    for (final c in [_name, _phone, _code, _cnic, _address, _emName, _emPhone, _height, _notes, _fee, _admFee, _trFee, _disc, _paidCtl]) {
       c.dispose();
     }
     super.dispose();
@@ -153,6 +208,10 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
       if (mounted) toast(context, Loc.t('Member ID $code is already used', 'ممبر آئی ڈی $code پہلے سے موجود ہے'));
       return;
     }
+    if (!_editing && _withTrainer && Fmt.toDouble(_trFee.text) <= 0) {
+      toast(context, Loc.t('Enter the trainer fee', 'ٹرینر فیس لکھیں'));
+      return;
+    }
     setState(() => _busy = true);
     final m = Member(
       id: widget.member?.id ?? '',
@@ -186,8 +245,34 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
       final enq = widget.enquiryId;
       if (enq != null) await EnquiryRepo.markJoined(enq, id);
       if (!mounted) return;
+      final charged = _chargesAny;
+      if (charged) {
+        final r = await chargeMemberFees(
+          memberId: id,
+          monthly: _withMonthly,
+          plan: _plan,
+          start: _joined,
+          end: _feeEnd,
+          monthlyFee: _withMonthly ? Fmt.toDouble(_fee.text) : 0,
+          admissionFee: _withAdmission ? Fmt.toDouble(_admFee.text) : 0,
+          trainer: _withTrainer,
+          trainerId: _trainerId,
+          trainerName: _trainers.where((t) => t.id == _trainerId).map((t) => t.name).firstOrNull ?? '',
+          trainerFee: _withTrainer ? Fmt.toDouble(_trFee.text) : 0,
+          discount: Fmt.toDouble(_disc.text),
+          paid: Fmt.toDouble(_paidCtl.text),
+          method: _method,
+        );
+        if (r.error != null && mounted) toast(context, r.error!);
+        final pay = r.payment;
+        if (pay != null && mounted) {
+          final bal = await PaymentRepo.duesOf(id);
+          if (mounted) await showReceiptActions(context, pay, balance: bal, phone: m.phone);
+        }
+      }
+      if (!mounted) return;
       Navigator.of(context).pushReplacement(MaterialPageRoute(
-        builder: (_) => MemberProfileScreen(memberId: id, openNewMembership: true),
+        builder: (_) => MemberProfileScreen(memberId: id, openNewMembership: !charged),
       ));
     }
   }
@@ -230,6 +315,85 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
       ChoiceChips<String>(options: options, value: value, onChanged: onChanged);
 
   Widget _gap() => const SizedBox(height: 12);
+
+  Widget _money(TextEditingController c, String label, IconData icon) => TextField(
+        controller: c,
+        keyboardType: TextInputType.number,
+        onChanged: (_) => setState(_syncPaid),
+        decoration: ThemeManager.field(label, icon: icon),
+      );
+
+  Widget _feesCard() {
+    void toggle(void Function() f) => setState(() {
+          f();
+          _syncPaid();
+        });
+    return PCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          FilterChip(label: Text(Loc.t('Monthly fee', 'ماہانہ فیس')), selected: _withMonthly, onSelected: (v) => toggle(() => _withMonthly = v)),
+          FilterChip(label: Text(Loc.t('Admission fee', 'داخلہ فیس')), selected: _withAdmission, onSelected: (v) => toggle(() => _withAdmission = v)),
+          FilterChip(label: Text(Loc.t('Trainer fee', 'ٹرینر فیس')), selected: _withTrainer, onSelected: (v) => toggle(() => _withTrainer = v)),
+        ]),
+        if (_withMonthly) ...[
+          _gap(),
+          Text(Loc.t('Plan', 'پلان'), style: TextStyle(color: pal.muted, fontSize: 12.5)),
+          const SizedBox(height: 6),
+          ChoiceChips<String>(
+            options: [
+              for (final p in _plans) (p.id, '${p.name} · ${Fmt.money(p.price)}'),
+              ('', Loc.t('Custom', 'کسٹم')),
+            ],
+            value: _plan?.id ?? '',
+            onChanged: (id) => setState(() => _pickPlan(_plans.where((p) => p.id == id).firstOrNull)),
+          ),
+          const SizedBox(height: 6),
+          Text(Loc.t('${Fmt.dateOf(_joined)} → ${Fmt.dateOf(_feeEnd)} (from joining date)', '${Fmt.dateOf(_joined)} → ${Fmt.dateOf(_feeEnd)} (داخلے کی تاریخ سے)'),
+              style: TextStyle(color: pal.muted, fontSize: 12)),
+          _gap(),
+          _money(_fee, Loc.t('Monthly / plan fee', 'ماہانہ / پلان فیس'), Icons.sell_outlined),
+        ],
+        if (_withAdmission) ...[
+          _gap(),
+          _money(_admFee, Loc.t('Admission fee', 'داخلہ فیس'), Icons.how_to_reg_outlined),
+        ],
+        if (_withTrainer) ...[
+          _gap(),
+          if (_trainerId == null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(Loc.t('Choose the trainer above (Training section).', 'اوپر ٹریننگ میں ٹرینر چنیں۔'),
+                  style: TextStyle(color: pal.amber, fontSize: 12)),
+            ),
+          _money(_trFee, Loc.t('Trainer fee', 'ٹرینر فیس'), Icons.sports_gymnastics),
+        ],
+        _gap(),
+        _money(_disc, Loc.t('Discount', 'رعایت'), Icons.percent),
+        _gap(),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(color: pal.goldSoft, borderRadius: BorderRadius.circular(14)),
+          child: Row(children: [
+            Expanded(child: Text(Loc.t('Total', 'کل'), style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700))),
+            Text(Fmt.money(_feeTotal), style: TextStyle(color: pal.ink, fontSize: 18, fontWeight: FontWeight.w900)),
+          ]),
+        ),
+        _gap(),
+        TextField(
+          controller: _paidCtl,
+          keyboardType: TextInputType.number,
+          onChanged: (_) => _paidTouched = true,
+          decoration: ThemeManager.field(Loc.t('Paid now', 'ابھی وصول'), icon: Icons.payments_outlined),
+        ),
+        _gap(),
+        ChoiceChips<String>(
+          options: [for (final m in paymentMethods) (m, m)],
+          value: _method,
+          onChanged: (v) => setState(() => _method = v),
+        ),
+      ]),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -332,7 +496,13 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
                     DropdownMenuItem<String?>(value: null, child: Text(Loc.t('No trainer', 'کوئی ٹرینر نہیں'))),
                     for (final t in _trainers) DropdownMenuItem<String?>(value: t.id, child: Text(t.name)),
                   ],
-                  onChanged: (v) => setState(() => _trainerId = v),
+                  onChanged: (v) => setState(() {
+                    _trainerId = v;
+                    if (!_editing) {
+                      _withTrainer = v != null;
+                      _syncPaid();
+                    }
+                  }),
                 ),
                 _gap(),
                 Row(children: [
@@ -357,6 +527,10 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
                 ]),
               ]),
             ),
+            if (!_editing) ...[
+              SectionTitle(Loc.t('Plan & fees', 'پلان اور فیس')),
+              _feesCard(),
+            ],
             SectionTitle(Loc.t('More details (optional)', 'مزید تفصیل (اختیاری)')),
             PCard(
               child: Column(children: [
@@ -425,7 +599,7 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
             ),
             const SizedBox(height: 20),
             GoldButton(
-              label: _editing ? Loc.t('SAVE CHANGES', 'تبدیلیاں محفوظ کریں') : Loc.t('SAVE & ADD MEMBERSHIP', 'محفوظ کریں اور ممبرشپ'),
+              label: _editing ? Loc.t('SAVE CHANGES', 'تبدیلیاں محفوظ کریں') : Loc.t('SAVE MEMBER & RECEIVE FEE', 'ممبر محفوظ کریں اور فیس وصول کریں'),
               icon: Icons.check,
               busy: _busy,
               onPressed: _save,

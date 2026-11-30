@@ -261,6 +261,7 @@ class Membership {
       );
 
   bool get cancelled => status == 'cancelled';
+  bool get isAdmission => kind == 'admission';
 }
 
 class Payment {

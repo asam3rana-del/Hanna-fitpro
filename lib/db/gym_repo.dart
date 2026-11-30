@@ -18,13 +18,15 @@ const String memberCols = 'm.id, m.code, m.name, m.phone, m.cnic, m.gender, m.do
     'm.created_at, CASE WHEN m.photo IS NOT NULL AND length(m.photo) > 0 THEN 1 ELSE 0 END AS has_photo';
 
 const String _liveMs = "ms.member_id = m.id AND ms.deleted = 0 AND ms.status != 'cancelled'";
+/// Sirf muddat wali memberships (akeli admission fee ki entry ki koi muddat nahi hoti).
+const String _periodMs = "$_liveMs AND ms.kind != 'admission'";
 
 class MemberRepo {
   MemberRepo._();
 
   static String _summarySql(String where) => 'SELECT $memberCols, '
-      '(SELECT ms.end_date FROM memberships ms WHERE $_liveMs ORDER BY ms.end_date DESC LIMIT 1) AS end_date, '
-      '(SELECT ms.plan_name FROM memberships ms WHERE $_liveMs ORDER BY ms.end_date DESC LIMIT 1) AS plan_name, '
+      '(SELECT ms.end_date FROM memberships ms WHERE $_periodMs ORDER BY ms.end_date DESC LIMIT 1) AS end_date, '
+      '(SELECT ms.plan_name FROM memberships ms WHERE $_periodMs ORDER BY ms.end_date DESC LIMIT 1) AS plan_name, '
       '((SELECT COALESCE(SUM(ms.total), 0) FROM memberships ms WHERE $_liveMs) - '
       '(SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.member_id = m.id AND p.deleted = 0) + '
       // Counter ka udhaar (bill - jo us waqt diya) bhi member ke baqaye mein.
@@ -145,17 +147,39 @@ class PlanRepo {
   }
   static Future<void> delete(String id) => _db.softDelete('plans', id);
 
+  /// Ek hi naam + qisam + muddat ke do plan (do devices ne alag alag default plan banaye aur sync ho gaye):
+  /// sab se aakhir mein badla hua rakho, baqi chhupa do. Purani memberships par asar nahi (un mein plan ka naam mehfooz hai).
+  static Future<int> removeDuplicates() async {
+    final rows = await _db.rows(
+        'SELECT id, name, kind, duration_value, duration_unit, updated_at FROM plans WHERE deleted = 0 '
+        'ORDER BY updated_at DESC, id DESC');
+    final seen = <String>{};
+    var removed = 0;
+    for (final r in rows) {
+      final key = '${mStr(r, 'name').trim().toLowerCase()}|${mStr(r, 'kind')}|${mStr(r, 'duration_value')}|${mStr(r, 'duration_unit')}';
+      if (seen.add(key)) continue;
+      try {
+        await _db.softDelete('plans', mStr(r, 'id'));
+        removed++;
+      } catch (_) {
+        // Reception ke paas plan mitane ki ijazat nahi — owner/manager device par saaf ho jayenge.
+      }
+    }
+    return removed;
+  }
+
   /// Pehli dafa: aam Pakistani gym packages (baad mein badal sakte hain).
+  /// IDs pakki hain, taake do devices par setup hone se bhi sync ke baad plan double na hon.
   static Future<void> seedDefaults() async {
     if (await _db.count('SELECT COUNT(*) FROM plans') > 0) return;
     final defaults = <Plan>[
-      const Plan(id: '', name: 'Monthly', durationValue: 1, durationUnit: 'month', price: 3000, sort: 1),
-      const Plan(id: '', name: 'Quarterly (3 Months)', durationValue: 3, durationUnit: 'month', price: 8000, sort: 2),
-      const Plan(id: '', name: 'Half Year (6 Months)', durationValue: 6, durationUnit: 'month', price: 15000, sort: 3),
-      const Plan(id: '', name: 'Yearly', durationValue: 1, durationUnit: 'year', price: 28000, sort: 4),
+      const Plan(id: 'default-plan-monthly', name: 'Monthly', durationValue: 1, durationUnit: 'month', price: 3000, sort: 1),
+      const Plan(id: 'default-plan-quarterly', name: 'Quarterly (3 Months)', durationValue: 3, durationUnit: 'month', price: 8000, sort: 2),
+      const Plan(id: 'default-plan-half-year', name: 'Half Year (6 Months)', durationValue: 6, durationUnit: 'month', price: 15000, sort: 3),
+      const Plan(id: 'default-plan-yearly', name: 'Yearly', durationValue: 1, durationUnit: 'year', price: 28000, sort: 4),
       const Plan(
-          id: '', name: 'Personal Training (Monthly)', kind: 'pt', durationValue: 1, durationUnit: 'month', price: 10000, sort: 5),
-      const Plan(id: '', name: 'Day Pass', durationValue: 1, durationUnit: 'day', price: 300, sort: 6),
+          id: 'default-plan-pt-monthly', name: 'Personal Training (Monthly)', kind: 'pt', durationValue: 1, durationUnit: 'month', price: 10000, sort: 5),
+      const Plan(id: 'default-plan-day-pass', name: 'Day Pass', durationValue: 1, durationUnit: 'day', price: 300, sort: 6),
     ];
     for (final p in defaults) {
       await create(p);
@@ -225,6 +249,37 @@ class MembershipRepo {
       });
     });
   }
+
+  /// Sirf admission fee (mahana fee ke baghair). Member ka bill banta hai, muddat nahi chalti.
+  static Future<String> chargeAdmission({
+    required String memberId,
+    required double amount,
+    double discount = 0,
+    DateTime? date,
+    String note = '',
+  }) {
+    if (!amount.isFinite || amount <= 0) throw ArgumentError('Enter the admission fee');
+    final d = date ?? Fmt.today();
+    return create(
+      memberId: memberId,
+      planName: 'Admission fee',
+      kind: 'admission',
+      start: d,
+      end: d,
+      price: 0,
+      admissionFee: amount,
+      discount: discount,
+      note: note,
+    );
+  }
+
+  /// Kya is member ki admission fee pehle lag chuki hai (aur cancel nahi hui)?
+  static Future<bool> admissionCharged(String memberId) async =>
+      await _db.count(
+        "SELECT COUNT(*) FROM memberships WHERE member_id = ? AND deleted = 0 AND status != 'cancelled' AND admission_fee > 0",
+        [memberId],
+      ) >
+      0;
 
   /// Freeze / extend: aakhri tareekh [days] aage (member chhutti par tha, ya bonus din).
   static Future<void> extend(Membership m, int days, {String reason = ''}) async {
@@ -731,9 +786,14 @@ class MonthReport {
   /// Stock ki khareed yahan kharcha NAHI (wo maal abhi shelf par hai, bikne par cost mein aata hai).
   double get profit => revenue + shop.grossProfit - expenses;
 
-  static Future<MonthReport> load(DateTime month) async {
-    final from = Fmt.ymd(DateTime.utc(month.year, month.month, 1));
-    final to = Fmt.ymd(DateTime.utc(month.year, month.month + 1, 0));
+  static Future<MonthReport> load(DateTime month) =>
+      loadRange(DateTime.utc(month.year, month.month, 1), DateTime.utc(month.year, month.month + 1, 0));
+
+  /// Kisi bhi muddat ki report (din / hafta / mahina / apni tareekhein). Rujhan hamesha 6 mahine ka ([to] wale mahine tak).
+  static Future<MonthReport> loadRange(DateTime fromDate, DateTime toDate) async {
+    final month = DateTime.utc(toDate.year, toDate.month, 1);
+    final from = Fmt.ymd(fromDate);
+    final to = Fmt.ymd(toDate);
 
     Future<Map<String, double>> grouped(String sql) async {
       final r = await _db.rows(sql, [from, to]);
@@ -765,7 +825,7 @@ class MonthReport {
       newMembers: await _db.count(
           'SELECT COUNT(*) FROM members WHERE deleted = 0 AND joined_on >= ? AND joined_on <= ?', [from, to]),
       renewals: await _db.count(
-          "SELECT COUNT(*) FROM memberships WHERE deleted = 0 AND status != 'cancelled' AND start_date >= ? AND start_date <= ?",
+          "SELECT COUNT(*) FROM memberships WHERE deleted = 0 AND status != 'cancelled' AND kind != 'admission' AND start_date >= ? AND start_date <= ?",
           [from, to]),
       visits: await _db.count('SELECT COUNT(*) FROM attendance WHERE deleted = 0 AND date >= ? AND date <= ?', [from, to]),
       uniqueVisitors: await _db.count(

@@ -15,8 +15,44 @@ class ReportsScreen extends StatefulWidget {
 }
 
 class _ReportsScreenState extends State<ReportsScreen> with AutoRefresh {
-  DateTime _month = DateTime.utc(Fmt.today().year, Fmt.today().month, 1);
+  /// day / week / month / custom
+  String _period = 'month';
+  DateTime _anchor = Fmt.today();
+  DateTimeRange? _custom;
   MonthReport? _r;
+
+  (DateTime, DateTime) get _range {
+    final a = _anchor;
+    switch (_period) {
+      case 'day':
+        return (a, a);
+      case 'week':
+        final start = a.subtract(Duration(days: a.weekday - 1)); // Monday
+        return (start, start.add(const Duration(days: 6)));
+      case 'custom':
+        final c = _custom;
+        if (c != null) {
+          return (DateTime.utc(c.start.year, c.start.month, c.start.day), DateTime.utc(c.end.year, c.end.month, c.end.day));
+        }
+        return (a, a);
+      default:
+        return (DateTime.utc(a.year, a.month, 1), DateTime.utc(a.year, a.month + 1, 0));
+    }
+  }
+
+  String get _label {
+    final (f, t) = _range;
+    if (_period == 'month') return Fmt.monthLabel(f);
+    if (f == t) return Fmt.dateOf(f);
+    return '${Fmt.dateOf(f)} – ${Fmt.dateOf(t)}';
+  }
+
+  String get _periodWord => switch (_period) {
+        'day' => Loc.t('this day', 'اس دن'),
+        'week' => Loc.t('this week', 'اس ہفتے'),
+        'custom' => Loc.t('these dates', 'ان تاریخوں میں'),
+        _ => Loc.t('this month', 'اس مہینے'),
+      };
 
   @override
   void initState() {
@@ -28,13 +64,39 @@ class _ReportsScreenState extends State<ReportsScreen> with AutoRefresh {
   void onDataChanged() => _load();
 
   Future<void> _load() async {
-    final r = await MonthReport.load(_month);
+    final (f, t) = _range;
+    final r = await MonthReport.loadRange(f, t);
     if (mounted) setState(() => _r = r);
   }
 
-  void _shift(int m) {
+  void _shift(int n) {
     setState(() {
-      _month = Fmt.addMonths(_month, m);
+      _anchor = switch (_period) {
+        'day' => _anchor.add(Duration(days: n)),
+        'week' => _anchor.add(Duration(days: 7 * n)),
+        _ => Fmt.addMonths(DateTime.utc(_anchor.year, _anchor.month, 1), n),
+      };
+      _r = null;
+    });
+    _load();
+  }
+
+  Future<void> _setPeriod(String p) async {
+    if (p == 'custom') {
+      final (f, t) = _range;
+      final picked = await showDateRangePicker(
+        context: context,
+        firstDate: DateTime(2015),
+        lastDate: DateTime(2100),
+        initialDateRange: _custom ?? DateTimeRange(start: f, end: t),
+      );
+      if (picked == null) return;
+      _custom = picked;
+    } else if (_period == 'custom') {
+      _anchor = Fmt.today();
+    }
+    setState(() {
+      _period = p;
       _r = null;
     });
     _load();
@@ -50,13 +112,33 @@ class _ReportsScreenState extends State<ReportsScreen> with AutoRefresh {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1000),
           child: ListView(padding: const EdgeInsets.fromLTRB(16, 4, 16, 32), children: [
-            Row(children: [
-              IconButton(onPressed: () => _shift(-1), icon: Icon(Icons.chevron_left, color: pal.ink)),
-              Expanded(
-                child: Text(Fmt.monthLabel(_month),
-                    textAlign: TextAlign.center, style: TextStyle(color: pal.ink, fontWeight: FontWeight.w900, fontSize: 18)),
+            const SizedBox(height: 8),
+            Center(
+              child: ChoiceChips<String>(
+                options: [
+                  ('day', Loc.t('Daily', 'روزانہ')),
+                  ('week', Loc.t('Weekly', 'ہفتہ وار')),
+                  ('month', Loc.t('Monthly', 'ماہانہ')),
+                  ('custom', Loc.t('Dates…', 'تاریخیں…')),
+                ],
+                value: _period,
+                onChanged: _setPeriod,
               ),
-              IconButton(onPressed: () => _shift(1), icon: Icon(Icons.chevron_right, color: pal.ink)),
+            ),
+            const SizedBox(height: 4),
+            Row(children: [
+              if (_period != 'custom') IconButton(onPressed: () => _shift(-1), icon: Icon(Icons.chevron_left, color: pal.ink)),
+              Expanded(
+                child: InkWell(
+                  onTap: _period == 'custom' ? () => _setPeriod('custom') : null,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Text(_label,
+                        textAlign: TextAlign.center, style: TextStyle(color: pal.ink, fontWeight: FontWeight.w900, fontSize: 17)),
+                  ),
+                ),
+              ),
+              if (_period != 'custom') IconButton(onPressed: () => _shift(1), icon: Icon(Icons.chevron_right, color: pal.ink)),
             ]),
             const SizedBox(height: 8),
             if (r == null)
@@ -167,7 +249,7 @@ class _ReportsScreenState extends State<ReportsScreen> with AutoRefresh {
 
   Widget _breakdown(Map<String, double> data, Color color) {
     if (data.isEmpty) {
-      return PCard(child: Text(Loc.t('Nothing this month', 'اس مہینے کچھ نہیں'), style: TextStyle(color: pal.muted)));
+      return PCard(child: Text(Loc.t('Nothing $_periodWord', '$_periodWord کچھ نہیں'), style: TextStyle(color: pal.muted)));
     }
     final total = data.values.fold<double>(0, (a, b) => a + b);
     final entries = data.entries.toList()..sort((a, b) => b.value.compareTo(a.value));

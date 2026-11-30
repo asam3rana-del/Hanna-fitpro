@@ -43,6 +43,7 @@ class _PlansScreenState extends State<PlansScreen> with AutoRefresh {
   void onDataChanged() => _load();
 
   Future<void> _load() async {
+    await PlanRepo.removeDuplicates();
     final p = await PlanRepo.all();
     if (mounted) setState(() => _plans = p);
   }

@@ -278,7 +278,7 @@ class BiometricService {
     final expired = <String>[];
     for (final mid in todayMembers) {
       final end = await db.rows(
-          "SELECT MAX(end_date) AS e FROM memberships WHERE member_id = ? AND deleted = 0 AND status != 'cancelled'", [mid]);
+          "SELECT MAX(end_date) AS e FROM memberships WHERE member_id = ? AND deleted = 0 AND status != 'cancelled' AND kind != 'admission'", [mid]);
       final e = end.isEmpty ? '' : mStr(end.first, 'e');
       if (e.isEmpty || e.compareTo(today) < 0) expired.add(names[mid] ?? mid);
     }
@@ -345,6 +345,60 @@ class BiometricService {
         }
         if (sent > 0) await c.refresh();
         return sent;
+      } finally {
+        try {
+          await c.enable();
+        } catch (_) {}
+      }
+    } finally {
+      await c.close();
+    }
+  }
+
+  /// Member ka machine ID: khud diya hua `bio_id`, warna member code ka number (GM-0012 -> 12).
+  static Future<String?> machineIdOf(String memberId) async {
+    final r = await GymDb.instance.byId('members', memberId);
+    if (r == null) return null;
+    final b = mStr(r, 'bio_id');
+    return b.isNotEmpty ? bioNorm(b) : bioKeyFromCode(mStr(r, 'code'));
+  }
+
+  /// Member ko khas machine ID dena (sirf number). Kisi aur member ke paas yahi ID ho to ghalti.
+  static Future<void> setMachineId(String memberId, String id) async {
+    final key = bioNorm(id);
+    if (int.tryParse(key) == null || int.parse(key) <= 0) throw ArgumentError('Machine ID must be a number, e.g. 12');
+    final rows = await GymDb.instance.rows('SELECT id, code, bio_id FROM members WHERE deleted = 0 AND id != ?', [memberId]);
+    for (final r in rows) {
+      final b = mStr(r, 'bio_id');
+      final other = b.isNotEmpty ? bioNorm(b) : bioKeyFromCode(mStr(r, 'code'));
+      if (other == key) throw ArgumentError('Machine ID $key already belongs to member ${mStr(r, 'code')}');
+    }
+    await assign(key, memberId);
+  }
+
+  /// Ek member machine mein bhejo (naam + ID). Phir machine par usi ID par finger / face lagayein.
+  /// Wapas: true = naya bheja, false = machine mein pehle se tha.
+  Future<bool> pushMember(String memberId) async {
+    final s = await settings();
+    if (!s.configured) throw const ZkException('Set the machine IP first (More → Biometric Machine)');
+    final r = await GymDb.instance.byId('members', memberId);
+    if (r == null) throw ArgumentError('Member not found');
+    final key = await machineIdOf(memberId);
+    if (key == null || int.tryParse(key) == null) throw ArgumentError('Give this member a number Machine ID first');
+    final c = _client(s);
+    try {
+      await c.connect();
+      try {
+        await c.disable();
+      } catch (_) {}
+      try {
+        final (existing, size) = await c.users();
+        if (existing.any((u) => bioNorm(u.userId) == key)) return false;
+        final nextUid = existing.fold<int>(0, (a, u) => u.uid > a ? u.uid : a) + 1;
+        if (nextUid > 65000) throw const ZkException('Machine user list is full');
+        await c.setUser(uid: nextUid, userId: key, name: mStr(r, 'name'), size: size);
+        await c.refresh();
+        return true;
       } finally {
         try {
           await c.enable();

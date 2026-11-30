@@ -209,7 +209,7 @@ class AccountSummary {
       checkins: await _db.count('SELECT COUNT(*) FROM attendance WHERE deleted = 0 AND date >= ? AND date <= ?', args),
       newMembers: await _db.count('SELECT COUNT(*) FROM members WHERE deleted = 0 AND joined_on >= ? AND joined_on <= ?', args),
       renewals: await _db.count(
-          "SELECT COUNT(*) FROM memberships WHERE deleted = 0 AND status != 'cancelled' AND start_date >= ? AND start_date <= ?", args),
+          "SELECT COUNT(*) FROM memberships WHERE deleted = 0 AND status != 'cancelled' AND kind != 'admission' AND start_date >= ? AND start_date <= ?", args),
     );
   }
 

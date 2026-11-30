@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../biometric/biometric_service.dart';
 import '../db/gym_repo.dart';
 import '../db/shop_repo.dart';
 import '../db/user_repository.dart';
@@ -265,11 +266,12 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
           ]),
           const SizedBox(height: 16),
           Wrap(spacing: 8, runSpacing: 8, children: [
-            _action(Icons.workspace_premium, s.endDate == null ? Loc.t('Add plan', 'پلان') : Loc.t('Renew', 'تجدید'), true,
+            _action(Icons.workspace_premium, s.endDate == null ? Loc.t('Add plan / fee', 'پلان / فیس') : Loc.t('Next fee / Renew', 'اگلی فیس / تجدید'), true,
                 () => showNewMembershipSheet(context, s.member.id)),
-            _action(Icons.payments_outlined, Loc.t('Collect fee', 'فیس'), false, () => showCollectPaymentSheet(context, s)),
+            _action(Icons.payments_outlined, Loc.t('Collect balance', 'بقایا وصول'), false, () => showCollectPaymentSheet(context, s)),
             _action(_inGym ? Icons.logout : Icons.how_to_reg, _inGym ? Loc.t('Check out', 'چیک آؤٹ') : Loc.t('Check in', 'حاضری'),
                 false, _toggleAttendance),
+            if (Session.canManage) _action(Icons.fingerprint, Loc.t('Biometric', 'بایومیٹرک'), false, () => _biometric(s)),
             if (s.member.phone.isNotEmpty) ...[
               _action(Icons.chat_outlined, 'WhatsApp', false,
                   () => Messaging.whatsApp(context, s.member.phone, Messaging.reminderText(s))),
@@ -387,13 +389,13 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: PCard(
-            borderColor: m.cancelled ? pal.border : (Fmt.daysLeft(m.endDate) >= 0 ? pal.gold.withValues(alpha: 0.5) : pal.border),
+            borderColor: m.cancelled || m.isAdmission ? pal.border : (Fmt.daysLeft(m.endDate) >= 0 ? pal.gold.withValues(alpha: 0.5) : pal.border),
             child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
                     color: m.kind == 'pt' ? pal.purpleSoft : pal.goldSoft, borderRadius: BorderRadius.circular(12)),
-                child: Icon(m.kind == 'pt' ? Icons.sports_gymnastics : Icons.workspace_premium,
+                child: Icon(m.kind == 'pt' ? Icons.sports_gymnastics : (m.isAdmission ? Icons.how_to_reg_outlined : Icons.workspace_premium),
                     color: m.kind == 'pt' ? pal.purple : pal.gold),
               ),
               const SizedBox(width: 12),
@@ -405,7 +407,8 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
                           fontWeight: FontWeight.w800,
                           decoration: m.cancelled ? TextDecoration.lineThrough : null)),
                   const SizedBox(height: 2),
-                  Text('${Fmt.date(m.startDate)}  →  ${Fmt.date(m.endDate)}', style: TextStyle(color: pal.muted, fontSize: 12.5)),
+                  Text(m.isAdmission ? Fmt.date(m.startDate) : '${Fmt.date(m.startDate)}  →  ${Fmt.date(m.endDate)}',
+                      style: TextStyle(color: pal.muted, fontSize: 12.5)),
                   if (m.trainerId != null && _trainerName(m.trainerId).isNotEmpty)
                     Text('${Loc.t('Trainer', 'ٹرینر')}: ${_trainerName(m.trainerId)}', style: TextStyle(color: pal.muted, fontSize: 12.5)),
                   if (m.frozenDays > 0)
@@ -433,7 +436,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
                     }
                   },
                   itemBuilder: (_) => [
-                    if (Session.canManage) PopupMenuItem(value: 'extend', child: Text(Loc.t('Freeze / extend', 'فریز / بڑھائیں'))),
+                    if (Session.canManage && !m.isAdmission) PopupMenuItem(value: 'extend', child: Text(Loc.t('Freeze / extend', 'فریز / بڑھائیں'))),
                     if (Session.canManage)
                       PopupMenuItem(value: 'cancel', child: Text(Loc.t('Cancel membership', 'منسوخ کریں'), style: TextStyle(color: pal.red))),
                   ],
@@ -451,6 +454,96 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
     } catch (e) {
       if (mounted) toast(context, e is ArgumentError ? '${e.message}' : '$e');
     }
+  }
+
+  /// Member ko biometric machine mein daalna: Machine ID + machine mein bhejna.
+  Future<void> _biometric(MemberSummary s) async {
+    final current = await BiometricService.machineIdOf(s.member.id) ?? '';
+    final bio = await BiometricService.settings();
+    if (!mounted) return;
+    final idCtl = TextEditingController(text: current);
+    var saved = current;
+    var busy = false;
+    await showGymSheet<void>(
+      context,
+      title: Loc.t('Biometric · ${s.member.name}', 'بایومیٹرک · ${s.member.name}'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          TextField(
+            controller: idCtl,
+            keyboardType: TextInputType.number,
+            decoration: ThemeManager.field(Loc.t('Machine ID (number)', 'مشین ID (نمبر)'), icon: Icons.badge_outlined),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            Loc.t('By default the member code number is used (GM-0012 → 12). Change only if the machine already has another ID for this member.',
+                'عام طور پر ممبر کوڈ کا نمبر استعمال ہوتا ہے (GM-0012 → 12)۔ صرف تب بدلیں جب مشین میں اس ممبر کا کوئی اور ID ہو۔'),
+            style: TextStyle(color: pal.muted, fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: busy
+                ? null
+                : () async {
+                    try {
+                      await BiometricService.setMachineId(s.member.id, idCtl.text);
+                      saved = idCtl.text.trim();
+                      if (ctx.mounted) toast(ctx, Loc.t('Machine ID saved ✓', 'مشین ID محفوظ ✓'));
+                    } catch (e) {
+                      if (ctx.mounted) toast(ctx, e is ArgumentError ? '${e.message}' : '$e');
+                    }
+                  },
+            icon: const Icon(Icons.save_outlined),
+            label: Text(Loc.t('Save Machine ID', 'مشین ID محفوظ کریں')),
+          ),
+          const SizedBox(height: 10),
+          GoldButton(
+            label: bio.configured
+                ? Loc.t('SEND TO MACHINE', 'مشین میں بھیجیں')
+                : Loc.t('SET MACHINE IP FIRST (More → Biometric)', 'پہلے مشین کا IP لگائیں (مزید → بایومیٹرک)'),
+            icon: Icons.fingerprint,
+            busy: busy,
+            onPressed: !bio.configured
+                ? null
+                : () async {
+                    if (idCtl.text.trim() != saved) {
+                      toast(ctx, Loc.t('Save the Machine ID first', 'پہلے مشین ID محفوظ کریں'));
+                      return;
+                    }
+                    setS(() => busy = true);
+                    try {
+                      final added = await BiometricService.instance.pushMember(s.member.id);
+                      if (ctx.mounted) {
+                        toast(
+                            ctx,
+                            added
+                                ? Loc.t('Sent ✓ Now add finger / face on the machine for ID $saved',
+                                    'بھیج دیا ✓ اب مشین پر ID $saved کے لیے انگلی / چہرہ لگائیں')
+                                : Loc.t('Already in machine (ID $saved). Add finger / face on the machine.',
+                                    'مشین میں پہلے سے ہے (ID $saved)۔ مشین پر انگلی / چہرہ لگائیں۔'));
+                      }
+                    } catch (e) {
+                      if (ctx.mounted) toast(ctx, e is ArgumentError ? '${e.message}' : '$e');
+                    } finally {
+                      if (ctx.mounted) setS(() => busy = false);
+                    }
+                  },
+          ),
+          const SizedBox(height: 12),
+          PCard(
+            child: Text(
+              Loc.t(
+                  'Fingerprint is registered on the machine itself:\nMenu → User Mgt → find ID → Fingerprint (press finger 3 times) / Face.\n'
+                      'No Wi-Fi? On the machine: Menu → User Mgt → New User → User ID = this Machine ID → enroll finger.',
+                  'انگلی مشین پر ہی رجسٹر ہوتی ہے:\nMenu → User Mgt → ID تلاش کریں → Fingerprint (انگلی 3 بار) / Face۔\n'
+                      'وائی فائی نہیں؟ مشین پر: Menu → User Mgt → New User → User ID = یہی مشین ID → انگلی لگائیں۔'),
+              style: TextStyle(color: pal.ink, fontSize: 12.5),
+            ),
+          ),
+        ]),
+      ),
+    );
+    idCtl.dispose();
   }
 
   Future<void> _refund(Payment p) async {
