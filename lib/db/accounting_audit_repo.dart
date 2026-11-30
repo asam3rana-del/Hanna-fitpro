@@ -55,7 +55,7 @@ class AccountingAuditRepo {
     await addCount('orphan_sale_items', 'Sale items without a sale (all history)',
         'All orphaned sale lines are listed because their original sale date is unavailable.',
         'SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS v FROM sale_items i '
-        'LEFT JOIN sales s ON s.id=i.sale_id WHERE i.deleted=0 AND (s.id IS NULL OR s.deleted=1)');
+        'LEFT JOIN sales s ON s.id=i.sale_id WHERE i.deleted=0 AND (s.id IS NULL OR s.deleted=1)', const []);
     await addCount('orphan_stock', 'Stock movements without a product',
         'These movements cannot be assigned to a product stock ledger.',
         'SELECT COUNT(*) AS n, COALESCE(SUM(qty),0) AS v FROM stock_moves sm '

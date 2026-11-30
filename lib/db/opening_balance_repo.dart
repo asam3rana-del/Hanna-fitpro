@@ -184,6 +184,20 @@ class OpeningBalanceRepo {
     return OpeningBalanceImportResult(batchId: normalizedBatch, importedLines: lines.length, cashTotal: cashTotal, stockValue: stockValue);
   }
 
+  /// App mein cut-over se PEHLE ke records (warning ke liye, rokta nahi).
+  /// Opening balance purane system ka hisaab hai — jo pehle se app mein darj hai use dobara na ginein.
+  static Future<int> entriesBefore(String cutoverDate) async {
+    const checks = <(String, String)>[
+      ('memberships', 'start_date'), ('payments', 'paid_on'), ('sales', 'date'), ('expenses', 'date'),
+      ('cash_book', 'date'), ('supplier_payments', 'date'), ('stock_moves', 'date'),
+    ];
+    var n = 0;
+    for (final (table, col) in checks) {
+      n += await _db.count('SELECT COUNT(*) FROM $table WHERE deleted = 0 AND $col < ?', [cutoverDate]);
+    }
+    return n;
+  }
+
   static Future<List<Map<String, Object?>>> batches() {
     Perm.require(Perm.isOwner, 'view opening balance imports');
     return _db.rows(

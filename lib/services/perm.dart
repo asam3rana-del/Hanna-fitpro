@@ -42,9 +42,9 @@ class Perm {
       throw const PermissionDenied('modify audit history');
     }
     if (!Session.isLoggedIn) throw const PermissionDenied('login required');
-    if (table == 'opening_balances') {
+    if (table == 'opening_balances' || table == 'member_migration_batches') {
       if (Session.isAdmin && insert) return;
-      throw const PermissionDenied('opening balance history is owner-only and append-only');
+      throw PermissionDenied('$table is owner-only and append-only');
     }
     if (Session.isAdmin) return;
 

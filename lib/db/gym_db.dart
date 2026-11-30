@@ -20,7 +20,7 @@ class GymDb {
   static final GymDb instance = GymDb._();
 
   static const fileName = 'hanna_fitness.db';
-  static const schemaVersion = 9; // v9 = owner-approved opening-balance import ledger
+  static const schemaVersion = 10; // v10 = owner-approved member/plan/membership migration batches
 
   /// Cloud ke saath sync hone wali tables (is tarteeb mein push / pull).
   static const syncTables = <String>[
@@ -45,6 +45,7 @@ class GymDb {
     'suppliers',
     'supplier_payments',
     'opening_balances',
+    'member_migration_batches',
   ];
 
   /// Har likhne par barhta hai — screens isay sun kar refresh hoti hain.
@@ -200,6 +201,7 @@ class GymDb {
           'active INTEGER NOT NULL DEFAULT 1, $_sync)',
       'CREATE TABLE IF NOT EXISTS supplier_payments (id TEXT PRIMARY KEY, supplier_id TEXT NOT NULL, date TEXT NOT NULL, '
           'amount REAL NOT NULL DEFAULT 0, method TEXT, note TEXT, by_user TEXT, $_sync)',
+      'CREATE TABLE IF NOT EXISTS member_migration_batches (id TEXT PRIMARY KEY, batch_id TEXT NOT NULL UNIQUE, imported_members INTEGER NOT NULL DEFAULT 0, imported_plans INTEGER NOT NULL DEFAULT 0, imported_memberships INTEGER NOT NULL DEFAULT 0, imported_payments INTEGER NOT NULL DEFAULT 0, created_by TEXT, $_sync)',
       'CREATE TABLE IF NOT EXISTS opening_balances (id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, line_key TEXT NOT NULL, '
           'entity_type TEXT NOT NULL, entity_id TEXT, date TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, '
           'qty REAL NOT NULL DEFAULT 0, unit_cost REAL NOT NULL DEFAULT 0, method TEXT, note TEXT, $_sync)',
@@ -422,6 +424,8 @@ class GymTx {
     await txn.update(table, row, where: 'id = ?', whereArgs: [id]);
   }
 
+  Future<List<Map<String, Object?>>> rows(String sql, [List<Object?> args = const []]) => txn.rawQuery(sql, args);
+
   Future<double> sum(String sql, [List<Object?> args = const []]) async {
     final r = await txn.rawQuery(sql, args);
     if (r.isEmpty) return 0;
@@ -429,5 +433,4 @@ class GymTx {
     return v is num ? v.toDouble() : 0;
   }
 
-  Future<List<Map<String, Object?>>> rows(String sql, [List<Object?> args = const []]) => txn.rawQuery(sql, args);
 }

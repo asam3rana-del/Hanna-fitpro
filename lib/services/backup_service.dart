@@ -105,52 +105,104 @@ class BackupService {
   }
 
   /// File chun kar poora data us backup se badal do. Wapas: message (null = cancel).
+  /// Restore is refused unless a verified safety snapshot can be made first.
+  /// The selected backup is staged and validated beside the live DB, then swapped
+  /// with a rollback file so a failed copy/open never leaves a partial database.
   static Future<String?> restoreBackup() async {
     final res = await FilePicker.platform.pickFiles(type: FileType.any, withData: false);
     final path = res?.files.single.path;
     if (path == null) return null;
     final file = File(path);
     final problem = await checkBackupFile(file);
-    if (problem != null) {
-      return 'This file cannot be restored: $problem';
-    }
-    // Pehle maujooda data ki hifazati copy (restore bigre to isi se wapas).
-    File? safety;
+    if (problem != null) return 'This file cannot be restored: $problem';
+
+    final dbPath = await GymDb.instance.path;
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final staged = File('$dbPath.restore-stage-$stamp');
+    final rollback = File('$dbPath.restore-rollback-$stamp');
+    var originalMoved = false;
+
+    // Safety backup failure is a hard stop. Never proceed without a verified copy.
     try {
       final dir = await _autoDir();
-      safety = await _snapshot(p.join(dir.path, 'before-restore-${_stamp()}.hfbackup'));
-    } catch (_) {}
-    await GymDb.instance.close();
-    try {
-      await file.copy(await GymDb.instance.path);
+      await _snapshot(p.join(dir.path, 'before-restore-$stamp.hfbackup'));
     } catch (e) {
-      await GymDb.instance.database;
-      return 'Restore failed: $e';
+      return 'Restore cancelled: a verified safety backup could not be created. $e';
     }
-    // Kisi purane WAL / journal ka asar na rahe.
-    for (final ext in ['-wal', '-shm', '-journal']) {
-      final f = File('${await GymDb.instance.path}$ext');
-      if (await f.exists()) {
+
+    try {
+      // Stage on the same volume as the live DB so rename is an atomic file operation.
+      await file.copy(staged.path);
+      final stagedProblem = await checkBackupFile(staged);
+      if (stagedProblem != null) {
+        return 'Restore cancelled: staged backup verification failed: $stagedProblem';
+      }
+
+      await GymDb.instance.close();
+      // Remove stale SQLite sidecars before swapping database files.
+      for (final ext in ['-wal', '-shm', '-journal']) {
+        final sidecar = File('$dbPath$ext');
+        if (await sidecar.exists()) await sidecar.delete();
+      }
+
+      final current = File(dbPath);
+      if (await current.exists()) {
+        await current.rename(rollback.path);
+        originalMoved = true;
+      }
+      await staged.rename(dbPath);
+
+      try {
+        // Opening performs any required schema migration on the restored database.
+        await GymDb.instance.database;
+        await GymSettings.load();
+        PhotoService.clearAll();
+        await GymSync.resetMarkers();
+        GymDb.instance.notifyChanged();
+        await Audit.log('restore');
+      } catch (e) {
+        // New DB failed to open or initialize: put the untouched original back.
+        await GymDb.instance.close();
+        final installed = File(dbPath);
+        if (await installed.exists()) await installed.delete();
+        if (originalMoved && await rollback.exists()) {
+          await rollback.rename(dbPath);
+          originalMoved = false;
+        }
+        await GymDb.instance.database;
+        return 'Restore failed, your previous data is back: $e';
+      }
+
+      if (originalMoved && await rollback.exists()) {
+        // Cleanup is best-effort; a leftover rollback file is safer than undoing a valid restore.
         try {
-          await f.delete();
+          await rollback.delete();
+        } catch (_) {}
+      }
+      originalMoved = false;
+      return 'Restore complete ✓';
+    } catch (e) {
+      // Covers copy/rename failures, including Windows file replacement failures.
+      try {
+        await GymDb.instance.close();
+        final current = File(dbPath);
+        if (originalMoved && await rollback.exists()) {
+          if (await current.exists()) await current.delete();
+          await rollback.rename(dbPath);
+          originalMoved = false;
+        }
+        await GymDb.instance.database;
+      } catch (recoveryError) {
+        return 'Restore failed: $e. Automatic recovery also failed: $recoveryError. Keep the verified before-restore backup and do not continue using this device.';
+      }
+      return 'Restore failed; the previous database was recovered: $e';
+    } finally {
+      if (await staged.exists()) {
+        try {
+          await staged.delete();
         } catch (_) {}
       }
     }
-    try {
-      await GymDb.instance.database; // dobara kholo (purana backup ho to yahin update / migrate)
-    } catch (e) {
-      // Na khula: pehle wala data wapas.
-      await GymDb.instance.close();
-      if (safety != null) await safety.copy(await GymDb.instance.path);
-      await GymDb.instance.database;
-      return 'Restore failed, your previous data is back: $e';
-    }
-    await GymSettings.load();
-    PhotoService.clearAll();
-    await GymSync.resetMarkers();
-    GymDb.instance.notifyChanged();
-    await Audit.log('restore');
-    return 'Restore complete ✓';
   }
 
   static Future<Directory> _autoDir() async {

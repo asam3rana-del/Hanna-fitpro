@@ -61,7 +61,7 @@ class GymSync {
 
   List<String> get _tablesForDevice {
     if (_isOwnerDevice || Session.deviceAccess == 'manager') return GymDb.syncTables;
-    const receptionRestricted = {'expenses', 'cash_book', 'suppliers', 'supplier_payments'}; // opening_balances: member dues sahi dikhane ke liye reception ko bhi chahiye
+    const receptionRestricted = {'expenses', 'cash_book', 'suppliers', 'supplier_payments', 'member_migration_batches'}; // opening_balances: member dues sahi dikhane ke liye reception ko bhi chahiye
     return GymDb.syncTables.where((table) => !receptionRestricted.contains(table)).toList();
   }
 

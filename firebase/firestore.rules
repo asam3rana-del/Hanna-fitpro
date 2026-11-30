@@ -68,8 +68,8 @@ service cloud.firestore {
     }
 
     function canCreateTable(gym, table) {
-      return isOwnerOf(gym)
-        || (isManagerDevice(gym) && table != 'users' && table != 'settings' && table != 'audit_log' && table != 'opening_balances')
+      return (isOwnerOf(gym) && table != 'member_migration_batches')
+        || (isManagerDevice(gym) && table != 'users' && table != 'settings' && table != 'audit_log' && table != 'opening_balances' && table != 'member_migration_batches')
         || (isReceptionDevice(gym)
             && table != 'users' && table != 'settings' && table != 'audit_log'
             && receptionCanCreate(table)
@@ -78,8 +78,8 @@ service cloud.firestore {
     }
 
     function canUpdateTable(gym, table) {
-      return isOwnerOf(gym)
-        || (isManagerDevice(gym) && table != 'users' && table != 'settings' && table != 'audit_log' && table != 'opening_balances')
+      return (isOwnerOf(gym) && table != 'member_migration_batches')
+        || (isManagerDevice(gym) && table != 'users' && table != 'settings' && table != 'audit_log' && table != 'opening_balances' && table != 'member_migration_batches')
         || (isReceptionDevice(gym)
             && ((table in ['members', 'attendance', 'measurements', 'enquiries', 'member_notes']
                  && request.resource.data.get('deleted', 0) == 0)
@@ -116,6 +116,15 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+
+    match /gyms/{gym}/member_migration_batches/{rowId} {
+      allow read: if isOwnerOf(gym) || isManagerDevice(gym);
+      allow create: if isOwnerOf(gym);
+      allow update: if isOwnerOf(gym)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['server_at']);
+      allow delete: if false;
+    }
+
     match /gyms/{gym}/opening_balances/{rowId} {
       // Opening schedules contain sensitive financial cut-over data.
       // Every approved device may read; only the owner device may import.
@@ -141,7 +150,7 @@ service cloud.firestore {
         && canReadTable(gym, table);
       allow create: if canCreateTable(gym, table);
       allow update: if canUpdateTable(gym, table);
-      allow delete: if table != '_state' && (isOwnerOf(gym) || (isManagerDevice(gym) && table != 'users' && table != 'settings' && table != 'audit_log' && table != 'opening_balances'));
+      allow delete: if table != '_state' && table != 'member_migration_batches' && (isOwnerOf(gym) || (isManagerDevice(gym) && table != 'users' && table != 'settings' && table != 'audit_log' && table != 'opening_balances' && table != 'member_migration_batches'));
     }
 
     match /{document=**} {

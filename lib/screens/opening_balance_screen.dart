@@ -241,13 +241,19 @@ class _OpeningBalanceScreenState extends State<OpeningBalanceScreen> with AutoRe
         if (mounted) toast(context, errors.join('\n'));
         return;
       }
+      final before = await OpeningBalanceRepo.entriesBefore(Fmt.ymd(_cutover));
       if (!mounted) return;
+      final warn = before == 0
+          ? ''
+          : Loc.t('\n\nNote: the app already has $before entries dated before this date. Do not include those amounts again.',
+              '\n\nنوٹ: اس تاریخ سے پہلے کے $before اندراج ایپ میں پہلے سے ہیں۔ وہ رقم دوبارہ شامل نہ کریں۔');
       final ok = await confirm(
         context,
         Loc.t('Import opening balances?', 'ابتدائی بیلنس درج کریں؟'),
         Loc.t(
             '${lines.length} line(s) on ${Fmt.dateOf(_cutover)}. Take a backup first. Imported lines cannot be edited or deleted later.',
-            '${Fmt.dateOf(_cutover)} کو ${lines.length} لائنیں۔ پہلے بیک اپ لے لیں۔ درج ہونے کے بعد یہ تبدیل یا ڈیلیٹ نہیں ہوں گی۔'),
+            '${Fmt.dateOf(_cutover)} کو ${lines.length} لائنیں۔ پہلے بیک اپ لے لیں۔ درج ہونے کے بعد یہ تبدیل یا ڈیلیٹ نہیں ہوں گی۔') +
+            warn,
         yes: Loc.t('Import', 'درج کریں'),
       );
       if (!ok) return;

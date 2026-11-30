@@ -5,6 +5,7 @@ import '../db/user_repository.dart';
 import '../models/models.dart';
 import '../services/backup_service.dart';
 import '../services/session.dart';
+import '../services/perm.dart';
 import '../theme/theme_manager.dart';
 import '../utils/fmt.dart';
 import '../utils/desktop_layout.dart';
@@ -14,6 +15,7 @@ import '../widgets/ui.dart';
 import 'home_shell.dart';
 import 'member_form_screen.dart';
 import 'member_profile_screen.dart';
+import 'member_migration_screen.dart';
 
 enum MemberFilter { all, active, expiring, expired, dues, noPlan, inactive }
 
@@ -139,6 +141,12 @@ class _MembersScreenState extends State<MembersScreen> with AutoRefresh {
             onPressed: () => setState(() => _byExpiry = !_byExpiry),
             icon: Icon(_byExpiry ? Icons.event_note : Icons.sort_by_alpha, color: pal.gold),
           ),
+          if (Perm.isOwner)
+            IconButton(
+              tooltip: Loc.t('Import members / history', 'ممبرز اور ہسٹری درآمد'),
+              onPressed: () => push(context, const MemberMigrationScreen()),
+              icon: Icon(Icons.person_add_alt_1, color: pal.gold),
+            ),
           if (Session.canManage)
             IconButton(
               tooltip: Loc.t('Export CSV (Excel)', 'CSV ایکسپورٹ'),
