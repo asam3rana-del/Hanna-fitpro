@@ -1,9 +1,12 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../app_info.dart';
 import '../db/user_repository.dart';
+import '../services/messaging.dart';
 import '../services/session.dart';
 import '../sync/cloud_config_store.dart';
 import '../sync/gym_sync.dart';
@@ -28,6 +31,14 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
   final _appId = TextEditingController();
   final _code = TextEditingController();
   bool _busy = false;
+  final _setup = TextEditingController();
+
+  /// Technician (Hanna Solutions) ke liye Firebase ki tafseel. Customer ko nahi dikhti — status card par lamba
+  /// daba kar khulti hai.
+  bool _tech = false;
+  String _mode = 'normal';
+  (int, int) _useToday = (0, 0);
+  (int, int) _useYesterday = (0, 0);
   String _deviceId = '';
   bool _idBusy = false;
   List<CloudDevice>? _devices;
@@ -43,7 +54,7 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
 
   @override
   void dispose() {
-    for (final c in [_json, _project, _apiKey, _appId, _code]) {
+    for (final c in [_json, _project, _apiKey, _appId, _code, _setup]) {
       c.dispose();
     }
     super.dispose();
@@ -53,9 +64,15 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
     final c = await CloudConfigStore.get();
     final code = await GymSync.gymCode();
     final id = await GymSync.savedDeviceId();
+    final mode = await GymSync.syncMode();
+    final ut = await GymSync.usageOn(DateTime.now());
+    final uy = await GymSync.usageOn(DateTime.now().subtract(const Duration(days: 1)));
     if (!mounted) return;
     setState(() {
       _deviceId = id;
+      _mode = mode;
+      _useToday = ut;
+      _useYesterday = uy;
       if (c != null) {
         _project.text = c.projectId;
         _apiKey.text = c.apiKey;
@@ -87,6 +104,62 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
       _appId.text = c.appId;
     });
     toast(context, Loc.t('Filled from JSON ✓', 'JSON سے بھر دیا ✓'));
+  }
+
+  // ---------------- setup code: technician ek device se doosre ko (Firebase ki tafseel customer ko dikhaye baghair)
+
+  static const _setupPrefix = 'HFS1:';
+
+  String _makeSetupCode() => _setupPrefix +
+      base64Url.encode(utf8.encode(jsonEncode({
+        'p': _project.text.trim(),
+        'k': _apiKey.text.trim(),
+        'a': _appId.text.trim(),
+        'g': GymSync.cleanCode(_code.text),
+      })));
+
+  /// true = samajh aa gaya aur fields bhar diye.
+  bool _readSetupCode(String raw) {
+    final t = raw.trim().replaceAll(RegExp(r'\s'), '');
+    if (!t.startsWith(_setupPrefix)) return false;
+    try {
+      final m = jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(t.substring(_setupPrefix.length))))) as Map;
+      final p = '${m['p'] ?? ''}', k = '${m['k'] ?? ''}', a = '${m['a'] ?? ''}', g = '${m['g'] ?? ''}';
+      if (p.isEmpty || k.isEmpty || a.isEmpty || g.length < 4) return false;
+      setState(() {
+        _project.text = p;
+        _apiKey.text = k;
+        _appId.text = a;
+        _code.text = g;
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _useSetupCode() async {
+    var t = _setup.text.trim();
+    if (t.isEmpty) {
+      t = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
+      _setup.text = t;
+    }
+    if (!_readSetupCode(t)) {
+      if (mounted) toast(context, Loc.t('This is not a valid setup code', 'یہ درست سیٹ اپ کوڈ نہیں'));
+      return;
+    }
+    await _saveAndSync();
+  }
+
+  /// Device ID (aur gym) Hanna Solutions ko WhatsApp — woh Firebase mein add karte hain.
+  Future<void> _sendIdToSupport() async {
+    if (_deviceId.isEmpty) await _getDeviceId();
+    if (_deviceId.isEmpty || !mounted) return;
+    final text = 'Assalam o Alaikum. Hanna Fitness — is device ko sync mein add kar dein.\n'
+        'Gym: ${GymSettings.gymName}\n'
+        'Gym Code: ${_savedCode.isEmpty ? GymSync.cleanCode(_code.text) : _savedCode}\n'
+        'Device ID: $_deviceId';
+    await Messaging.whatsApp(context, AppInfo.supportPhone, text);
   }
 
   Future<void> _paste() async {
@@ -177,6 +250,59 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
     }
   }
 
+  String _modeLabel(String m) => switch (m) {
+        'fast' => Loc.t('Fast · every 2 min', 'تیز · ہر 2 منٹ'),
+        'saver' => Loc.t('Saver · every 15 min', 'بچت · ہر 15 منٹ'),
+        'manual' => Loc.t('Manual · only when I tap Sync', 'خود · صرف سنک دبانے پر'),
+        _ => Loc.t('Normal · every 5 min', 'عام · ہر 5 منٹ'),
+      };
+
+  Widget _speedCard() {
+    String n(int v) => v.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
+    final (r, w) = _useToday;
+    final (yr, yw) = _useYesterday;
+    return PCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final m in GymSync.modes)
+            ChoiceChip(
+              label: Text(_modeLabel(m)),
+              selected: _mode == m,
+              onSelected: (_) async {
+                await GymSync.setSyncMode(m);
+                if (mounted) setState(() => _mode = m);
+              },
+            ),
+        ]),
+        const SizedBox(height: 8),
+        Text(
+          Loc.t(
+              'Other devices\' changes are checked with 1 small read; only changed tables are downloaded. Your own entries are sent '
+                  'shortly after you save. Nothing runs while the app is in the background. Reception PC: Normal. Owner\'s phone: Saver.',
+              'دوسرے ڈیوائسز کی تبدیلی صرف 1 چھوٹے read سے دیکھی جاتی ہے؛ صرف بدلی ہوئی ٹیبل آتی ہے۔ آپ کی انٹری محفوظ ہونے کے تھوڑی دیر بعد جاتی ہے۔ '
+                  'ایپ پیچھے ہو تو کچھ نہیں چلتا۔ ریسپشن PC: عام۔ مالک کا فون: بچت۔'),
+          style: TextStyle(color: pal.muted, fontSize: 12),
+        ),
+        const Divider(height: 20),
+        Row(children: [
+          Icon(Icons.data_usage, color: pal.gold),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(Loc.t('This device today: ${n(r)} reads · ${n(w)} writes', 'یہ ڈیوائس آج: ${n(r)} reads · ${n(w)} writes'),
+                  style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700)),
+              Text(
+                Loc.t('Yesterday: ${n(yr)} · ${n(yw)}.  Free limit for ALL devices together: 50,000 reads + 20,000 writes per day.',
+                    'کل: ${n(yr)} · ${n(yw)}۔  سب ڈیوائسز کی مل کر مفت حد: 50,000 reads + 20,000 writes روزانہ۔'),
+                style: TextStyle(color: pal.muted, fontSize: 12),
+              ),
+            ]),
+          ),
+        ]),
+      ]),
+    );
+  }
+
   Widget _securityCard() {
     final code = _code.text.trim().toUpperCase();
     return PCard(
@@ -208,6 +334,20 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
             ),
         ]),
         const SizedBox(height: 8),
+        if (!_tech) ...[
+          Text(
+            Loc.t('Send this ID to Hanna Solutions once — they will connect this device. Then tap Sync.',
+                'یہ ID ایک بار Hanna Solutions کو بھیجیں — وہ اس ڈیوائس کو جوڑ دیں گے۔ پھر سنک دبائیں۔'),
+            style: TextStyle(color: pal.muted, fontSize: 12.5),
+          ),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: _sendIdToSupport,
+            icon: const Icon(Icons.chat),
+            label: Text(Loc.t('Send to Hanna Solutions (WhatsApp)', 'Hanna Solutions کو بھیجیں (واٹس ایپ)')),
+          ),
+        ],
+        if (_tech)
         Text(
           Loc.t(
               'Owner adds this device once in Firebase Console > Firestore Database > Start collection "gym_members" > '
@@ -239,13 +379,14 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
               contentPadding: EdgeInsets.zero,
               leading: Icon(d.owner ? Icons.verified_user_outlined : Icons.smartphone, color: d.isThis ? pal.green : pal.muted),
               title: Text('${d.name}${d.isThis ? Loc.t('  (this device)', '  (یہ ڈیوائس)') : ''}', style: TextStyle(color: pal.ink)),
-              subtitle: Text('${d.owner ? Loc.t('Owner · ', 'مالک · ') : ''}${d.uid}', style: TextStyle(color: pal.muted, fontSize: 11.5)),
+              subtitle: Text('${d.owner ? Loc.t('Owner', 'مالک') : ''}${_tech ? '${d.owner ? ' · ' : ''}${d.uid}' : ''}',
+                  style: TextStyle(color: pal.muted, fontSize: 11.5)),
               trailing: d.isThis || !GymSync.instance.isOwnerDevice
                   ? null
                   : IconButton(
                       tooltip: Loc.t('Remove', 'ہٹائیں'), icon: Icon(Icons.remove_circle_outline, color: pal.red), onPressed: () => _remove(d)),
             ),
-          if (_devices != null && !GymSync.instance.isOwnerDevice)
+          if (_tech && _devices != null && !GymSync.instance.isOwnerDevice)
             Text(Loc.t('To remove devices from here, set owner = true on this device in Firebase.', 'یہاں سے ڈیوائس ہٹانے کے لیے Firebase میں اس ڈیوائس پر owner = true لگائیں۔'),
                 style: TextStyle(color: pal.muted, fontSize: 11.5)),
         ],
@@ -295,7 +436,12 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
           child: ListView(padding: const EdgeInsets.all(16), children: [
             ValueListenableBuilder<SyncStatus>(
               valueListenable: GymSync.instance.status,
-              builder: (context, s, _) => PCard(
+              builder: (context, s, _) => GestureDetector(
+                onLongPress: () {
+                  setState(() => _tech = !_tech);
+                  toast(context, _tech ? 'Technician mode ON' : 'Technician mode OFF');
+                },
+                child: PCard(
                 borderColor: _configured ? (s.ok ? pal.green : pal.red) : pal.border,
                 child: Row(children: [
                   Icon(
@@ -316,7 +462,43 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
                   ),
                 ]),
               ),
+              ),
             ),
+            if (!_tech && !_configured) ...[
+              SectionTitle(Loc.t('Connect this device', 'اس ڈیوائس کو جوڑیں')),
+              PCard(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Text(
+                    Loc.t('Paste the setup code you got from Hanna Solutions (or from the owner\'s phone).',
+                        'Hanna Solutions (یا مالک کے فون) سے ملا سیٹ اپ کوڈ یہاں پیسٹ کریں۔'),
+                    style: TextStyle(color: pal.muted, fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _setup,
+                    minLines: 1,
+                    maxLines: 3,
+                    style: TextStyle(color: pal.ink, fontSize: 12),
+                    decoration: ThemeManager.field(Loc.t('Setup code (HFS1:…)', 'سیٹ اپ کوڈ (HFS1:…)'), icon: Icons.qr_code_2),
+                  ),
+                  const SizedBox(height: 10),
+                  GoldButton(
+                    label: Loc.t('PASTE & CONNECT', 'پیسٹ کریں اور جوڑیں'),
+                    icon: Icons.link,
+                    busy: _busy,
+                    onPressed: _useSetupCode,
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => Messaging.whatsApp(context, AppInfo.supportPhone,
+                        'Assalam o Alaikum. Hanna Fitness ki online sync (mobile + PC) chalu karni hai. Gym: ${GymSettings.gymName}'),
+                    icon: Icon(Icons.support_agent, color: pal.gold),
+                    label: Text(Loc.t('Ask Hanna Solutions to set up sync', 'سنک لگوانے کے لیے Hanna Solutions سے رابطہ')),
+                  ),
+                ]),
+              ),
+            ],
+            if (_tech) ...[
             SectionTitle(Loc.t('How it works', 'طریقہ')),
             PCard(
               child: Column(children: [
@@ -358,6 +540,8 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
                 TextField(controller: _appId, decoration: ThemeManager.field('App ID', icon: Icons.apps_outlined)),
               ]),
             ),
+            ],
+            if (_tech) ...[
             SectionTitle(Loc.t('Gym Code', 'جم کوڈ')),
             PCard(
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -382,16 +566,44 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
                 ),
               ]),
             ),
-            SectionTitle(Loc.t('Security (add device in Firebase)', 'حفاظت (Firebase میں ڈیوائس شامل کریں)')),
-            _securityCard(),
-            const SizedBox(height: 18),
-            GoldButton(
-              label: Loc.t('SAVE & SYNC NOW', 'محفوظ کریں اور سنک کریں'),
-              icon: Icons.cloud_sync,
-              busy: _busy,
-              onPressed: _saveAndSync,
-            ),
-            if (_configured && !widget.joining) ...[
+            ],
+            if (_configured) ...[
+              SectionTitle(Loc.t('Sync speed (this device)', 'سنک کی رفتار (یہ ڈیوائس)')),
+              _speedCard(),
+            ],
+            if (_tech || _configured) ...[
+              SectionTitle(_tech ? Loc.t('Security (add device in Firebase)', 'حفاظت (Firebase میں ڈیوائس شامل کریں)') : Loc.t('This device', 'یہ ڈیوائس')),
+              _securityCard(),
+              const SizedBox(height: 18),
+              GoldButton(
+                label: _tech ? Loc.t('SAVE & SYNC NOW', 'محفوظ کریں اور سنک کریں') : Loc.t('SYNC NOW', 'ابھی سنک کریں'),
+                icon: Icons.cloud_sync,
+                busy: _busy,
+                onPressed: _tech ? _saveAndSync : () async {
+                  setState(() => _busy = true);
+                  final msg = await GymSync.instance.syncNow();
+                  if (!mounted) return;
+                  setState(() => _busy = false);
+                  await _load();
+                  if (mounted) toast(context, msg);
+                },
+              ),
+            ],
+            if (_tech && _configured)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    final code = _makeSetupCode();
+                    await Clipboard.setData(ClipboardData(text: code));
+                    if (!context.mounted) return;
+                    toast(context, Loc.t('Setup code copied — send it to the new device', 'سیٹ اپ کوڈ کاپی — نئے ڈیوائس کو بھیجیں'));
+                  },
+                  icon: Icon(Icons.qr_code_2, color: pal.gold),
+                  label: Text(Loc.t('Copy setup code for another device', 'دوسرے ڈیوائس کے لیے سیٹ اپ کوڈ کاپی کریں')),
+                ),
+              ),
+            if (_tech && _configured && !widget.joining) ...[
               const SizedBox(height: 10),
               TextButton.icon(
                 onPressed: _disconnect,

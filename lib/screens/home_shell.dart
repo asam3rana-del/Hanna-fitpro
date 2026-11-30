@@ -4,6 +4,7 @@ import '../app_info.dart';
 import '../db/user_repository.dart';
 import '../services/license_service.dart';
 import '../services/session.dart';
+import '../biometric/biometric_service.dart';
 import '../services/update_service.dart';
 import '../sync/gym_sync.dart';
 import '../utils/loc.dart';
@@ -12,6 +13,7 @@ import '../widgets/ui.dart';
 import 'checkin_screen.dart';
 import 'accounts_screen.dart';
 import 'audit_screen.dart';
+import 'biometric_screen.dart';
 import 'cloud_setup_screen.dart';
 import 'dashboard_screen.dart';
 import 'enquiries_screen.dart';
@@ -47,6 +49,8 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     HomeShell.tab.value = 0;
+    // Biometric machine se khud haazri (agar is device par on ho).
+    BiometricService.instance.start();
     // Naya update? (6 ghante mein ek dafa, chup chaap; internet na ho to kuch nahi.)
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Future.delayed(const Duration(seconds: 3), () {
@@ -303,6 +307,9 @@ class MoreScreen extends StatelessWidget {
       if (Session.isAdmin)
         (Icons.manage_accounts_outlined, Loc.t('Staff Logins', 'اسٹاف لاگ اِن'), Loc.t('Users & roles', 'یوزرز اور رولز'),
             pal.blue, pal.blueSoft, () => push(context, const UsersScreen())),
+      if (Session.canManage)
+        (Icons.fingerprint, Loc.t('Biometric Machine', 'بایومیٹرک مشین'), Loc.t('ZKTeco attendance (Wi-Fi / USB)', 'ZKTeco حاضری (وائی فائی / USB)'),
+            pal.purple, pal.purpleSoft, () => push(context, const BiometricScreen())),
       if (Session.isAdmin)
         (Icons.fact_check_outlined, Loc.t('Audit Log', 'آڈٹ لاگ'), Loc.t('Who deleted / refunded what', 'کس نے کیا مٹایا / واپس کیا'),
             pal.red, pal.redSoft, () => push(context, const AuditScreen())),

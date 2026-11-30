@@ -6,7 +6,19 @@
 3. Build > Authentication > Sign-in method > **Anonymous** > Enable.
 4. Project settings > Add app > Android, package `com.hannasolutions.fitness` > `google-services.json` download.
 
-## Har naye device par (phone ya PC)
+## Customer ko kya dikhta hai
+- Cloud sync screen par sirf: halat, **Device ID**, "Hanna Solutions ko bhejein (WhatsApp)", aur Sync button.
+  Firebase ki koi tafseel nahi.
+- Naya device (sync abhi nahi lagi): "Setup code" paste karein ka khana + "Hanna Solutions se rabta".
+- **Technician mode** (sirf hamare liye): upar wale halat card ko **lamba dabayein** — Firebase JSON, Gym Code, Console
+  ki hidayat, "Setup code copy" aur sync band karna nazar aate hain. Dobara lamba dabane se band.
+
+## Setup code (customer ko Firebase dikhaye baghair)
+- Pehle device par technician mode > Firebase JSON + Gym Code > Save & Sync > **"Setup code copy"**.
+- Yeh code (HFS1:…) naye device par WhatsApp karein; customer "Paste & Connect" dabaye. Phir us ki Device ID (wo
+  WhatsApp se bhejega) Console mein add karein.
+
+## Har naye device par (technician)
 1. App > More > Settings > **Cloud sync setup** > google-services.json ka text paste > **Gym Code** (har device par
    bilkul ek jaisa) > **Save & Sync**.
 2. "Security" mein **Device ID** dikhegi > copy karein (na dikhe to "ID lein" — internet chahiye).

@@ -10,6 +10,7 @@ import '../utils/fmt.dart';
 import '../utils/loc.dart';
 import '../widgets/refresh.dart';
 import '../widgets/ui.dart';
+import 'biometric_screen.dart';
 import 'home_shell.dart';
 import 'member_profile_screen.dart';
 import 'membership_sheets.dart';
@@ -145,6 +146,11 @@ class _CheckInScreenState extends State<CheckInScreen> with AutoRefresh {
             : '${Fmt.dateOf(_day)} · ${_list.length}',
         actions: [
           IconButton(onPressed: _pickDay, icon: Icon(Icons.calendar_month_outlined, color: pal.gold)),
+          IconButton(
+            tooltip: Loc.t('Biometric machine', 'بایومیٹرک مشین'),
+            icon: Icon(Icons.fingerprint, color: pal.gold),
+            onPressed: () => push(context, const BiometricScreen()).then((_) => _load()),
+          ),
           const SyncBadge(),
           const SizedBox(width: 4),
         ],

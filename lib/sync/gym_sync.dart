@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' as sql;
 
@@ -82,19 +83,99 @@ class GymSync {
 
   // ---------------- triggers ----------------
 
-  /// main() se: har 3 minute, local tabdeeli ke 6 second baad, aur internet wapas aane par.
+  // ---------------- kab sync (quota bachao) ----------------
+  //
+  // Har device par alag (SharedPreferences): fast / normal / saver / manual.
+  //  * Apni tabdeeli: thori der baad bhejo (kai entries ek saath = kam writes).
+  //  * Doosron ki tabdeeli: har X minute — magar pehle sirf EK chhota doc (_state/tables) parhte hain; jis table
+  //    mein kuch naya ho sirf wahi parhi jati hai. Kuch naya na ho to poori sync = ~1 read.
+  //  * App peeche (minimize / band screen) ho to auto sync nahi.
+
+  static const _kMode = 'sync_mode';
+  static const modes = ['fast', 'normal', 'saver', 'manual'];
+
+  static Future<String> syncMode() async {
+    final m = (await SharedPreferences.getInstance()).getString(_kMode) ?? 'normal';
+    return modes.contains(m) ? m : 'normal';
+  }
+
+  static Future<void> setSyncMode(String m) async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString(_kMode, modes.contains(m) ? m : 'normal');
+    await instance.start();
+  }
+
+  /// (doosron ki tabdeeli kitni der baad dekho, apni tabdeeli kitni der baad bhejo). null = khud nahi.
+  static (Duration?, Duration?) timingFor(String mode) => switch (mode) {
+        'fast' => (const Duration(minutes: 2), const Duration(seconds: 10)),
+        'saver' => (const Duration(minutes: 15), const Duration(minutes: 1)),
+        'manual' => (null, null),
+        _ => (const Duration(minutes: 5), const Duration(seconds: 25)),
+      };
+
+  Duration? _pushDelay = const Duration(seconds: 25);
+
+  /// main() se: app khulne par, apni tabdeeli ke baad, X minute baad, aur internet wapas aane par (mode ke hisaab se).
   Future<void> start() async {
     final p = await SharedPreferences.getInstance();
     status.value = status.value.copyWith(lastOkMs: p.getInt(_kLastOk) ?? 0);
     GymDb.onLocalWrite = schedule;
+    final (every, delay) = timingFor(await syncMode());
+    _pushDelay = delay;
     _periodic?.cancel();
-    _periodic = Timer.periodic(const Duration(minutes: 3), (_) => syncNow());
-    Timer(const Duration(seconds: 4), () => syncNow());
+    _periodic = null;
+    if (every != null) {
+      _periodic = Timer.periodic(every, (_) {
+        if (_inForeground) syncNow();
+      });
+      Timer(const Duration(seconds: 4), () => syncNow());
+    }
   }
 
+  static bool get _inForeground {
+    final s = WidgetsBinding.instance.lifecycleState;
+    return s == null || s == AppLifecycleState.resumed || s == AppLifecycleState.inactive;
+  }
+
+  /// Apni tabdeeli ke baad (mode ke hisaab se thori der ruk kar, taa ke kai entries ek hi dafa jayein).
   void schedule() {
+    final d = _pushDelay;
+    if (d == null) return; // manual
     _debounce?.cancel();
-    _debounce = Timer(const Duration(seconds: 6), () => syncNow());
+    _debounce = Timer(d, () => syncNow());
+  }
+
+  /// Internet wapas aaya (manual mode mein nahi).
+  Future<void> onOnline() async {
+    if (_pushDelay != null) await syncNow();
+  }
+
+  // ---------------- quota ka hisaab (is device ka, aaj) ----------------
+
+  static String _useKey(DateTime d) => 'sync_use_${d.year}${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
+  int _reads = 0, _writes = 0;
+
+  Future<void> _flushUsage() async {
+    if (_reads == 0 && _writes == 0) return;
+    final p = await SharedPreferences.getInstance();
+    final k = _useKey(DateTime.now());
+    final old = (p.getString(k) ?? '0,0').split(',');
+    final r = (int.tryParse(old.first) ?? 0) + _reads;
+    final w = (int.tryParse(old.length > 1 ? old[1] : '0') ?? 0) + _writes;
+    await p.setString(k, '$r,$w');
+    _reads = 0;
+    _writes = 0;
+    // purane din saaf (7 din rakho)
+    final cutoff = _useKey(DateTime.now().subtract(const Duration(days: 7)));
+    for (final key in p.getKeys().where((e) => e.startsWith('sync_use_') && e.compareTo(cutoff) < 0).toList()) {
+      await p.remove(key);
+    }
+  }
+
+  /// Is device ne [day] ko kitne (reads, writes) kiye. Free quota poore project ka: 50,000 reads / 20,000 writes roz.
+  static Future<(int, int)> usageOn(DateTime day) async {
+    final v = ((await SharedPreferences.getInstance()).getString(_useKey(day)) ?? '0,0').split(',');
+    return (int.tryParse(v.first) ?? 0, int.tryParse(v.length > 1 ? v[1] : '0') ?? 0);
   }
 
   // ---------------- sync ----------------
@@ -132,11 +213,34 @@ class GymSync {
       await _repullOnceForCursorFix();
       final cloud = await _cloud(code);
       // Hifazat: sirf Firebase Console mein add devices hi is gym ka data parh / likh sakte hain (rules).
-      final memberErr = await _checkMember(cloud, code);
-      if (memberErr != null) {
-        status.value = status.value.copyWith(running: false, ok: false, message: memberErr);
-        return memberErr;
+      // (Har sync par nahi — 6 ghante mein ek dafa; hata diya gaya device waise bhi agli query par ruk jata hai.)
+      final p0 = await SharedPreferences.getInstance();
+      final memberMark = '${cloud.uid}|$code';
+      final checkedAt = p0.getInt('sync_member_ok_at') ?? 0;
+      final nowMs0 = DateTime.now().millisecondsSinceEpoch;
+      if (p0.getString('sync_member_ok') != memberMark || nowMs0 - checkedAt > 6 * 3600 * 1000 || nowMs0 < checkedAt) {
+        _reads++;
+        final memberErr = await _checkMember(cloud, code);
+        if (memberErr != null) {
+          await p0.remove('sync_member_ok');
+          status.value = status.value.copyWith(running: false, ok: false, message: memberErr);
+          return memberErr;
+        }
+        await p0.setString('sync_member_ok', memberMark);
+        await p0.setInt('sync_member_ok_at', nowMs0);
       }
+
+      // Kaun si table cloud par badli? (1 read.) Na mile / purana ho to sab tables (sasti — khali query = 1 read).
+      Map<String, int>? state;
+      try {
+        _reads++;
+        state = await cloud.readState();
+      } catch (_) {
+        state = null;
+      }
+      final fullKey = 'sync_full_at_$code';
+      final fullAt = p0.getInt(fullKey) ?? 0;
+      final full = state == null || state.isEmpty || nowMs0 - fullAt > 6 * 3600 * 1000 || nowMs0 < fullAt;
 
       var pushed = 0;
       for (final t in GymDb.syncTables) {
@@ -145,10 +249,15 @@ class GymSync {
       var pulled = 0;
       var membersPulled = 0;
       for (final t in GymDb.syncTables) {
+        final seenKey = 'sync_seen_${code}_$t';
+        final stamp = state?[t] ?? 0;
+        if (!full && stamp <= (p0.getInt(seenKey) ?? 0)) continue; // is table mein kuch naya nahi
         final n = await _pull(cloud, code, t);
         pulled += n;
         if (t == 'members') membersPulled = n;
+        if (stamp > 0) await p0.setInt(seenKey, stamp);
       }
+      if (full) await p0.setInt(fullKey, nowMs0);
       // Doosre device ne member ki tasveer badli ho to purani cache na dikhe.
       if (membersPulled > 0) PhotoService.clearAll();
       if (pulled > 0) {
@@ -163,11 +272,17 @@ class GymSync {
       return m;
     } catch (e) {
       var m = _explain(e);
-      if (_isDenied(e)) m = notAddedMessage(await savedDeviceId());
+      if (_isDenied(e)) {
+        m = notAddedMessage(await savedDeviceId());
+        (await SharedPreferences.getInstance()).remove('sync_member_ok');
+      }
       status.value = status.value.copyWith(running: false, ok: false, message: m);
       return m;
     } finally {
       _running = false;
+      try {
+        await _flushUsage();
+      } catch (_) {}
       if (_again) {
         _again = false;
         schedule();
@@ -336,6 +451,7 @@ class GymSync {
       }
       if (sent.isNotEmpty) {
         await cloud.setAll(table, docs).timeout(const Duration(seconds: 90));
+        _writes += docs.length + 1; // +1 = _state/tables ka nishan
         for (final r in sent) {
           // Push ke dauran dobara badli ho to dirty rehne do (agli baar phir jayegi).
           await db.update(table, {'dirty': 0},
@@ -362,6 +478,7 @@ class GymSync {
     var applied = 0;
     for (var round = 0; round < 500; round++) {
       final docs = await cloud.pageAfter(table, since, lastId, _pullPage).timeout(Duration(seconds: usesRest ? 120 : 90));
+      _reads += docs.isEmpty ? 1 : docs.length; // khali query bhi 1 read
       if (docs.isEmpty) break;
       await db.transaction((txn) async {
         for (final d in docs) {
@@ -384,7 +501,7 @@ class GymSync {
   static Future<void> _repullOnceForCursorFix() async {
     final p = await SharedPreferences.getInstance();
     if (p.getBool('sync_cursor_v2') == true) return;
-    for (final k in p.getKeys().where((k) => k.startsWith('sync_pull_')).toList()) {
+    for (final k in p.getKeys().where((k) => k.startsWith('sync_pull_') || k.startsWith('sync_seen_')).toList()) {
       await p.remove(k);
     }
     await p.setBool('sync_cursor_v2', true);
@@ -432,7 +549,9 @@ class GymSync {
   static Future<void> resetMarkers() async {
     final p = await SharedPreferences.getInstance();
     for (final k in p.getKeys().toList()) {
-      if (k.startsWith('sync_pull_')) await p.remove(k);
+      if (k.startsWith('sync_pull_') || k.startsWith('sync_seen_') || k.startsWith('sync_full_at_') || k == 'sync_member_ok') {
+        await p.remove(k);
+      }
     }
     final db = await GymDb.instance.database;
     for (final t in GymDb.syncTables) {
@@ -471,7 +590,11 @@ abstract class _Cloud {
   Future<List<CloudDoc>> membersOf(String code);
 
   /// Poore docs likho, har ek par `server_at` = server ka waqt.
+  /// Poore docs likho (server_at = server ka waqt) aur usi commit mein `_state/tables.t_<table>` = server ka waqt.
   Future<void> setAll(String table, Map<String, Map<String, Object?>> docs);
+
+  /// `_state/tables`: har table ki aakhri tabdeeli (microseconds). Doc na ho to khali.
+  Future<Map<String, int>> readState();
 
   /// (server_at, id) > (since, lastId) wale docs, isi tarteeb se. [lastId] khali = server_at > since.
   Future<List<CloudDoc>> pageAfter(String table, int since, String lastId, int limit);
@@ -506,7 +629,18 @@ class _SdkCloud implements _Cloud {
     docs.forEach((id, data) {
       batch.set(root.collection(table).doc(id), <String, dynamic>{...data, 'server_at': FieldValue.serverTimestamp()});
     });
+    batch.set(root.collection('_state').doc('tables'), {'t_$table': FieldValue.serverTimestamp()}, SetOptions(merge: true));
     await batch.commit();
+  }
+
+  @override
+  Future<Map<String, int>> readState() async {
+    final d = await root.collection('_state').doc('tables').get(const GetOptions(source: Source.server));
+    final out = <String, int>{};
+    (d.data() ?? const {}).forEach((k, v) {
+      if (k.startsWith('t_') && v is Timestamp) out[k.substring(2)] = v.seconds * 1000000 + v.nanoseconds ~/ 1000;
+    });
+    return out;
   }
 
   @override
@@ -549,8 +683,17 @@ class _RestCloud implements _Cloud {
       [for (final d in await _fs.queryEq('gym_members', 'gym', code)) CloudDoc(d.id, d.data, 0)];
 
   @override
-  Future<void> setAll(String table, Map<String, Map<String, Object?>> docs) =>
-      _fs.commitSetWithServerTime({for (final e in docs.entries) 'gyms/$code/$table/${e.key}': e.value});
+  Future<void> setAll(String table, Map<String, Map<String, Object?>> docs) => _fs.commitSetWithServerTime(
+        {for (final e in docs.entries) 'gyms/$code/$table/${e.key}': e.value},
+        stampDoc: 'gyms/$code/_state/tables',
+        stampField: 't_$table',
+      );
+
+  @override
+  Future<Map<String, int>> readState() async {
+    final m = await _fs.getStamps('gyms/$code/_state/tables');
+    return {for (final e in m.entries) if (e.key.startsWith('t_')) e.key.substring(2): e.value};
+  }
 
   @override
   Future<List<CloudDoc>> pageAfter(String table, int since, String lastId, int limit) async {

@@ -43,7 +43,7 @@ void main() async {
     return;
   }
   unawaited(BackupService.autoBackupIfDue());
-  NetworkMonitor.onOnline = () => GymSync.instance.syncNow();
+  NetworkMonitor.onOnline = () => GymSync.instance.onOnline();
   try {
     await NetworkMonitor.register();
   } catch (_) {}

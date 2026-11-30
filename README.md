@@ -71,12 +71,30 @@ App ID: `com.hannasolutions.fitness` (Hanna POS ke saath alag install hoti hai).
    - malik ke phone par field `owner` (boolean) = **true** (app se devices dekh / hata sakta hai)
 7. Device par dobara Sync. Tafseel: `docs/CLOUD_SYNC_SETUP.md`.
 
+### Sync kam se kam quota mein
+- Har push ke saath ek chhota nishan (`gyms/<code>/_state/tables`). Doosre devices pehle sirf yeh **1 doc** parhte
+  hain; jis table mein kuch naya ho sirf wahi. Kuch naya na ho to poori sync ≈ 1 read (pehle ~22).
+- Device add hai ya nahi: 6 ghante mein ek dafa (har sync par nahi). Sab tables ki hifazati jaanch bhi 6 ghante mein.
+- Online Sync > **Sync speed** (har device alag): Fast (2 min) · Normal (5 min) · Saver (15 min) · Manual.
+  App peeche ho to auto sync nahi. Apni entries thori der ruk kar ek saath jati hain.
+- Wahin "is device ne aaj kitne reads / writes" dikhte hain (free: sab devices mil kar 50,000 reads + 20,000 writes roz).
+
 ### Hifazat (Hanna Installment wala tareeqa)
 - App khud `gym_members` nahi likh sakti — Firebase file aur Gym Code kisi ke paas hon tab bhi jab tak malik Console
   mein us ki Device ID add na kare, kuch nahi khulta.
 - Gum phone / chhor jane wala staff: Console se us ka `gym_members` document delete (ya owner phone > Cloud sync setup >
   Devices > Remove).
 - Rules publish karne se **pehle** har device ka document bana lein.
+
+### Biometric machine (ZKTeco) — More > Biometric Machine
+- K40, MB160, F18, SpeedFace waghera (port 4370). Machine aur PC / phone ek hi Wi-Fi / router par; machine ko
+  mustaqil IP dein (Menu > Comm > Ethernet). App mein IP > Test > **Read machine now**.
+- Member ki machine wali User ID = member code ka number (GM-0012 → 12). Mukhtalif ho to "Unknown IDs" se jor dein.
+- **Send members to machine**: naam + ID machine par chale jate hain; phir machine par sirf finger / face enroll.
+- Din ka pehla punch = check-in, aakhri (10+ min baad) = check-out. Dobara parhna mehfooz.
+- Auto: reception PC par "khud parhe" on (har 2 / 5 / 10 / 30 min) — sirf EK device par.
+- USB: machine se AttLog download > "Import USB file".
+- Aaj aaye magar membership khatam: parhne ke baad naam dikhte hain. (Machine ka darwaza khud band nahi hota.)
 
 ### Hisaab kitaab (More > Accounts)
 - **Daily Summary** (aaj ya koi bhi din): sale, sale return, fees, refund, kharche, khareed, munafa, galle mein kitna

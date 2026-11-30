@@ -17,7 +17,7 @@ class GymDb {
   static final GymDb instance = GymDb._();
 
   static const fileName = 'hanna_fitness.db';
-  static const schemaVersion = 6; // 2 = counter / shop, 3 = enquiries + member plans, 4 = refunds + audit log, 5 = returns + cash book, 6 = suppliers
+  static const schemaVersion = 7; // 2 = counter / shop, 3 = enquiries + member plans, 4 = refunds + audit log, 5 = returns + cash book, 6 = suppliers
 
   /// Cloud ke saath sync hone wali tables (is tarteeb mein push / pull).
   static const syncTables = <String>[
@@ -83,6 +83,8 @@ class GymDb {
         await _addColumn(db, 'stock_moves', 'supplier_id', 'TEXT');
         await _addColumn(db, 'stock_moves', 'paid', 'REAL');
         await _addColumn(db, 'stock_moves', 'method', 'TEXT');
+        // v7: biometric machine par member ka User ID (khali = member code ka number, GM-0012 -> 12).
+        await _addColumn(db, 'members', 'bio_id', 'TEXT');
         await createSchema(db);
       },
     );
@@ -144,7 +146,7 @@ class GymDb {
       'CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, code TEXT, name TEXT NOT NULL, phone TEXT, cnic TEXT, '
           'gender TEXT, dob TEXT, address TEXT, emergency_name TEXT, emergency_phone TEXT, blood_group TEXT, '
           'joined_on TEXT, trainer_id TEXT, timing TEXT, goal TEXT, height_cm REAL, notes TEXT, photo TEXT, '
-          'status TEXT NOT NULL DEFAULT \'active\', $_sync)',
+          'status TEXT NOT NULL DEFAULT \'active\', bio_id TEXT, $_sync)',
       'CREATE TABLE IF NOT EXISTS memberships (id TEXT PRIMARY KEY, member_id TEXT NOT NULL, plan_id TEXT, '
           'plan_name TEXT, kind TEXT NOT NULL DEFAULT \'gym\', trainer_id TEXT, start_date TEXT NOT NULL, '
           'end_date TEXT NOT NULL, price REAL NOT NULL DEFAULT 0, admission_fee REAL NOT NULL DEFAULT 0, '

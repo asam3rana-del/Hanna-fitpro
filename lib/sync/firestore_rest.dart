@@ -419,17 +419,26 @@ class FirestoreRest {
   }
 
   /// Poora document likho (replace) aur `server_at` = server ka waqt. [docs]: path -> fields.
-  Future<void> commitSetWithServerTime(Map<String, Map<String, Object?>> docs) async {
+  Future<void> commitSetWithServerTime(Map<String, Map<String, Object?>> docs, {String? stampDoc, String? stampField}) async {
     if (docs.isEmpty) return;
     final c = await _config();
-    final writes = [
+    final writes = <Map<String, Object?>>[
       for (final e in docs.entries)
         {
           'update': {'name': docName(c.projectId, e.key), 'fields': encodeFields(e.value)},
           'updateTransforms': [
             {'fieldPath': 'server_at', 'setToServerValue': 'REQUEST_TIME'}
           ],
-        }
+        },
+      // Tabdeeli ka nishan: sirf yeh ek field (baqi fields wese hi), doc na ho to ban jata hai.
+      if (stampDoc != null && stampField != null)
+        {
+          'update': {'name': docName(c.projectId, stampDoc), 'fields': <String, Object?>{}},
+          'updateMask': {'fieldPaths': <String>[]},
+          'updateTransforms': [
+            {'fieldPath': stampField, 'setToServerValue': 'REQUEST_TIME'}
+          ],
+        },
     ];
     await _send('POST', Uri.parse('${_root(c.projectId)}:commit'), body: jsonEncode({'writes': writes}));
   }
@@ -445,6 +454,28 @@ extension FirestoreRestDocs on FirestoreRest {
       return r is Map ? RestDoc.fromJson(r) : null;
     } on RestFirebaseException catch (e) {
       if (e.code == 'not-found') return null;
+      rethrow;
+    }
+  }
+
+  /// Document ke saare timestamp fields (microseconds). Doc na ho to khali.
+  Future<Map<String, int>> getStamps(String path) async {
+    final c = await _config();
+    final p = path.split('/').map(Uri.encodeComponent).join('/');
+    try {
+      final r = await _send('GET', Uri.parse('${_root(c.projectId)}/$p'));
+      final f = r is Map ? r['fields'] : null;
+      final out = <String, int>{};
+      if (f is Map) {
+        f.forEach((k, v) {
+          final ts = v is Map ? v['timestampValue'] : null;
+          final us = ts == null ? null : rfc3339Micros(ts.toString());
+          if (us != null) out['$k'] = us;
+        });
+      }
+      return out;
+    } on RestFirebaseException catch (e) {
+      if (e.code == 'not-found') return {};
       rethrow;
     }
   }
