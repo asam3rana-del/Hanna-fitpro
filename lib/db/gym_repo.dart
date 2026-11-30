@@ -107,6 +107,11 @@ class MemberRepo {
   static Future<void> delete(String id) async {
     Perm.require(Perm.canDeleteMember, 'delete member');
     final m = await get(id);
+    final opening = await _db.sum(
+      "SELECT COALESCE(SUM(amount), 0) FROM opening_balances WHERE entity_type = 'customer' AND entity_id = ? AND deleted = 0",
+      [id],
+    );
+    if (opening.abs() > 0.01) throw ArgumentError('Settle or transfer the opening customer balance before deleting this member');
     for (final t in ['memberships', 'payments', 'attendance', 'measurements', 'member_notes']) {
       final r = await _db.rows('SELECT id FROM $t WHERE member_id = ? AND deleted = 0', [id]);
       for (final row in r) {
@@ -188,8 +193,21 @@ class MembershipRepo {
     double discount = 0,
     String note = '',
   }) {
-    final total = (price + admissionFee - discount).clamp(0, double.infinity).toDouble();
-    return _db.insert('memberships', {
+    if (memberId.trim().isEmpty) throw ArgumentError('Choose a member');
+    for (final entry in {'price': price, 'admission fee': admissionFee, 'discount': discount}.entries) {
+      if (!entry.value.isFinite || entry.value < 0) throw ArgumentError('${entry.key} must be a valid non-negative amount');
+    }
+    if (discount > price + admissionFee + 0.0001) throw ArgumentError('Discount cannot exceed the membership amount');
+    final startDate = Fmt.parseYmd(Fmt.ymd(start));
+    final endDate = Fmt.parseYmd(Fmt.ymd(end));
+    if (startDate == null || endDate == null || endDate.isBefore(startDate)) {
+      throw ArgumentError('Membership end date must be on or after its start date');
+    }
+    final total = price + admissionFee - discount;
+    return _db.atomic((tx) async {
+      final member = await tx.rows('SELECT id FROM members WHERE id = ? AND deleted = 0', [memberId]);
+      if (member.isEmpty) throw ArgumentError('Member not found');
+      return tx.insert('memberships', {
       'member_id': memberId,
       'plan_id': plan?.id,
       'plan_name': planName,
@@ -204,6 +222,7 @@ class MembershipRepo {
       'frozen_days': 0,
       'note': note,
       'status': 'active',
+      });
     });
   }
 
@@ -261,9 +280,21 @@ class PaymentRepo {
     DateTime? date,
     String note = '',
   }) async {
+    if (memberId.trim().isEmpty) throw ArgumentError('Choose a member');
+    if (!amount.isFinite || amount <= 0) throw ArgumentError('Payment must be a positive valid amount');
+    if (method.trim().isEmpty) throw ArgumentError('Choose a payment method');
     final receipt = await nextReceiptNo();
     final paidOn = Fmt.ymd(date ?? Fmt.today());
-    final id = await _db.insert('payments', {
+    final id = await _db.atomic((tx) async {
+      final member = await tx.rows('SELECT id FROM members WHERE id = ? AND deleted = 0', [memberId]);
+      if (member.isEmpty) throw ArgumentError('Member not found');
+      if (membershipId != null) {
+        final membership = await tx.rows('SELECT member_id FROM memberships WHERE id = ? AND deleted = 0', [membershipId]);
+        if (membership.isEmpty || mStr(membership.first, 'member_id') != memberId) {
+          throw ArgumentError('Membership does not belong to this member');
+        }
+      }
+      return tx.insert('payments', {
       'member_id': memberId,
       'membership_id': membershipId,
       'amount': amount,
@@ -273,6 +304,7 @@ class PaymentRepo {
       'note': note,
       'received_by': Session.displayName.isEmpty ? (Session.username ?? '') : Session.displayName,
       'kind': 'payment',
+      });
     });
     final p = await get(id);
     await Audit.log('payment', entity: 'payments', entityId: id, summary: '${p!.receiptNo} · ${p.memberCode} ${p.memberName} · $method', amount: amount);
@@ -297,6 +329,8 @@ class PaymentRepo {
   }) async {
     Perm.require(Perm.canRefund, 'refund');
     if (p.isRefund) throw ArgumentError('Cannot refund a refund');
+    if (!amount.isFinite || amount <= 0) throw ArgumentError('Refund must be a positive valid amount');
+    if (method.trim().isEmpty) throw ArgumentError('Choose a refund method');
     final receipt = await nextReceiptNo();
     final msId = p.membershipId;
     // Jaanch + entry + fee kam: sab ek transaction mein (do dafa dabane se double refund nahi).
@@ -376,7 +410,11 @@ class PaymentRepo {
       "SELECT COALESCE(SUM(total - paid), 0) FROM sales WHERE member_id = ? AND deleted = 0 AND status != 'void'",
       [memberId],
     );
-    return billed + shopCredit - paid;
+    final opening = await _db.sum(
+      "SELECT COALESCE(SUM(amount), 0) FROM opening_balances WHERE entity_type = 'customer' AND entity_id = ? AND deleted = 0",
+      [memberId],
+    );
+    return billed + shopCredit - paid + opening;
   }
 }
 
@@ -479,8 +517,16 @@ class ExpenseRepo {
       'SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE deleted = 0 AND date >= ? AND date <= ?',
       [fromYmd, toYmd]);
 
+  static void _validate(Expense e) {
+    if (e.category.trim().isEmpty) throw ArgumentError('Choose an expense category');
+    if (!e.amount.isFinite || e.amount <= 0) throw ArgumentError('Expense must be a positive valid amount');
+    if (e.date.trim().isEmpty || Fmt.parseYmd(e.date) == null) throw ArgumentError('Enter a valid expense date');
+    if (e.method.trim().isEmpty) throw ArgumentError('Choose a payment method');
+  }
+
   static Future<String> create(Expense e) async {
     Perm.require(Perm.canExpenses, 'expenses');
+    _validate(e);
     final id = await _db.insert('expenses', e.toMap());
     await Audit.log('expense', entity: 'expenses', entityId: id, summary: '${e.category}${e.note.isEmpty ? '' : ' · ${e.note}'}', amount: e.amount);
     return id;
@@ -488,6 +534,7 @@ class ExpenseRepo {
 
   static Future<void> save(Expense e) {
     Perm.require(Perm.canExpenses, 'expenses');
+    _validate(e);
     return _db.update('expenses', e.id, e.toMap());
   }
 

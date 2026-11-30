@@ -1,44 +1,147 @@
 rules_version = '2';
 
-// Hanna Fitness — Firestore rules (Hanna Installment wala tareeqa: owner Firebase Console se device add karta hai).
-//
-//  gym_members/<Device ID>   { gym: "GYM-XXXX-XXXX", name: "Reception phone", owner: true }   <- Console se banayein
-//  gyms/<GYM-CODE>/<table>/<row id>                                                         <- app ka data
-//
-//  * Device ID: app > Settings > Cloud sync setup > "Device ID" (copy). Wahi document ID.
-//  * gym (string): wahi Gym Code jo app mein hai (bilkul ek jaisa, bade harf).
-//  * owner (boolean, sirf malik ke phone par): app se devices ki list dekh / hata sakta hai.
-//  App khud gym_members nahi likh sakti — API key aur Gym Code kisi ke paas hon tab bhi bina Console ke kuch nahi.
-//
-// Publish se PEHLE har device ka gym_members document bana lein, warna sync ruk jayega.
+// Hanna Fitness — device authorization + server-enforced device role.
+// Create gym_members/<Firebase UID> in Firebase Console, for example:
+//   Owner:     { gym: "GYM-CODE", name: "Owner phone", owner: true, access: "admin" }
+//   Manager:   { gym: "GYM-CODE", name: "Manager phone", access: "manager" }
+//   Reception: { gym: "GYM-CODE", name: "Front desk", access: "reception" }
+// Missing access defaults to reception (safe default). `owner: true` grants full access.
+// IMPORTANT: Firestore authenticates the device UID, not the local staff login. Keep
+// reception-only devices limited to reception accounts as well as setting access=reception.
 service cloud.firestore {
   match /databases/{database}/documents {
-
     function memberDoc() {
       return /databases/$(database)/documents/gym_members/$(request.auth.uid);
     }
 
     function isMember(gym) {
-      return request.auth != null && exists(memberDoc()) && get(memberDoc()).data.gym == gym;
+      return request.auth != null
+        && exists(memberDoc())
+        && get(memberDoc()).data.gym == gym;
     }
 
     function isOwnerOf(gym) {
-      return isMember(gym) && get(memberDoc()).data.get('owner', false) == true;
+      return isMember(gym)
+        && get(memberDoc()).data.get('owner', false) == true;
+    }
+
+    function accessLevel(gym) {
+      return get(memberDoc()).data.get('access', 'reception');
+    }
+
+    function isManagerDevice(gym) {
+      return isMember(gym) && accessLevel(gym) == 'manager';
+    }
+
+    function isReceptionDevice(gym) {
+      return isMember(gym) && accessLevel(gym) == 'reception';
+    }
+
+    function receptionCanCreate(table) {
+      return table in ['members', 'memberships', 'payments', 'attendance',
+                       'measurements', 'enquiries', 'member_notes', 'sales', 'sale_items']
+        || (table == 'stock_moves'
+            && request.resource.data.get('kind', '') == 'sale'
+            && request.resource.data.get('deleted', 0) == 0);
+    }
+
+    function receptionCreateIsSafe(table) {
+      return (table == 'payments'
+              && request.resource.data.get('kind', 'payment') == 'payment')
+        || (table == 'memberships'
+              && request.resource.data.get('status', 'active') != 'cancelled')
+        || (table == 'sales'
+              && request.resource.data.get('status', 'done') != 'void'
+              && request.resource.data.get('kind', 'sale') == 'sale')
+        || (table in ['members', 'attendance', 'measurements', 'enquiries', 'member_notes', 'sale_items'])
+        || (table == 'stock_moves'
+              && request.resource.data.get('kind', '') == 'sale');
+    }
+
+    function canReadTable(gym, table) {
+      return isOwnerOf(gym)
+        || isManagerDevice(gym)
+        || (isReceptionDevice(gym)
+            && table in ['_state', 'plans', 'trainers', 'members', 'memberships', 'payments',
+                         'attendance', 'measurements', 'products', 'stock_moves', 'sales',
+                         'sale_items', 'enquiries', 'member_notes']);
+    }
+
+    function canCreateTable(gym, table) {
+      return isOwnerOf(gym)
+        || (isManagerDevice(gym) && table != 'users' && table != 'settings' && table != 'audit_log' && table != 'opening_balances')
+        || (isReceptionDevice(gym)
+            && table != 'users' && table != 'settings' && table != 'audit_log'
+            && receptionCanCreate(table)
+            && receptionCreateIsSafe(table)
+            && request.resource.data.get('deleted', 0) == 0);
+    }
+
+    function canUpdateTable(gym, table) {
+      return isOwnerOf(gym)
+        || (isManagerDevice(gym) && table != 'users' && table != 'settings' && table != 'audit_log' && table != 'opening_balances')
+        || (isReceptionDevice(gym)
+            && ((table in ['members', 'attendance', 'measurements', 'enquiries', 'member_notes']
+                 && request.resource.data.get('deleted', 0) == 0)
+                || (receptionCanCreate(table)
+                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['server_at']))));
     }
 
     match /gym_members/{uid} {
-      // Apna document har device dekh sakta hai (app batati hai "add hua ya nahi").
       allow get: if request.auth != null && request.auth.uid == uid;
-      // Isi gym ke devices ki list: sirf isi gym ka member (query mein gym == apna gym).
-      allow list: if request.auth != null && exists(memberDoc()) && resource.data.gym == get(memberDoc()).data.gym;
-      // Hatana: sirf owner device, apne hi gym ka (khud ko nahi).
-      allow delete: if request.auth != null && request.auth.uid != uid && isOwnerOf(resource.data.gym);
-      // Banana / badalna: sirf Firebase Console (rules ke bahar).
+      allow list: if request.auth != null
+        && exists(memberDoc())
+        && resource.data.gym == get(memberDoc()).data.gym;
+      allow delete: if request.auth != null
+        && request.auth.uid != uid
+        && isOwnerOf(resource.data.gym);
       allow create, update: if false;
     }
 
+    match /gyms/{gym}/users/{rowId} {
+      // Approved devices can read synced local accounts; only owner device can change them.
+      allow read: if isMember(gym);
+      allow create, update, delete: if isOwnerOf(gym);
+    }
+
+    match /gyms/{gym}/settings/{rowId} {
+      allow read: if isMember(gym);
+      allow create, update, delete: if isOwnerOf(gym);
+    }
+
+    match /gyms/{gym}/_state/{rowId} {
+      // Every approved device must publish its table sync watermark in the same commit.
+      allow read: if isMember(gym);
+      allow create, update: if isMember(gym);
+      allow delete: if false;
+    }
+
+    match /gyms/{gym}/opening_balances/{rowId} {
+      // Opening schedules contain sensitive financial cut-over data.
+      // Every approved device may read; only the owner device may import.
+      // Reception bhi parhe: warna member ka purana baqaya counter par ghalat dikhega.
+      allow read: if isMember(gym);
+      allow create: if isOwnerOf(gym);
+      allow update: if isOwnerOf(gym)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['server_at']);
+      allow delete: if false;
+    }
+
+    match /gyms/{gym}/audit_log/{rowId} {
+      allow read: if isMember(gym);
+      allow create: if isMember(gym);
+      // Sync retries may update only server_at; audit content remains immutable.
+      allow update: if isMember(gym)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['server_at']);
+      allow delete: if false;
+    }
+
     match /gyms/{gym}/{table}/{rowId} {
-      allow read, write: if isMember(gym);
+      allow read: if table != 'users' && table != 'settings' && table != 'audit_log'
+        && canReadTable(gym, table);
+      allow create: if canCreateTable(gym, table);
+      allow update: if canUpdateTable(gym, table);
+      allow delete: if table != '_state' && (isOwnerOf(gym) || (isManagerDevice(gym) && table != 'users' && table != 'settings' && table != 'audit_log' && table != 'opening_balances'));
     }
 
     match /{document=**} {

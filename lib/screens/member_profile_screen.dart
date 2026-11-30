@@ -419,7 +419,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
                   ]),
                 ]),
               ),
-              if (!m.cancelled)
+              if (!m.cancelled && Session.canManage)
                 PopupMenuButton<String>(
                   color: pal.card,
                   icon: Icon(Icons.more_vert, color: pal.muted),
@@ -433,7 +433,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> with AutoRefr
                     }
                   },
                   itemBuilder: (_) => [
-                    PopupMenuItem(value: 'extend', child: Text(Loc.t('Freeze / extend', 'فریز / بڑھائیں'))),
+                    if (Session.canManage) PopupMenuItem(value: 'extend', child: Text(Loc.t('Freeze / extend', 'فریز / بڑھائیں'))),
                     if (Session.canManage)
                       PopupMenuItem(value: 'cancel', child: Text(Loc.t('Cancel membership', 'منسوخ کریں'), style: TextStyle(color: pal.red))),
                   ],

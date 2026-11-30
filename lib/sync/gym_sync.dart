@@ -13,6 +13,7 @@ import '../db/gym_db.dart';
 import '../db/user_repository.dart';
 import '../services/audit.dart';
 import '../services/photo_service.dart';
+import '../services/session.dart';
 import '../utils/loc.dart';
 import 'clock_check.dart';
 import 'cloud_config_store.dart';
@@ -57,6 +58,12 @@ class GymSync {
   static const _pullPage = 300;
 
   final ValueNotifier<SyncStatus> status = ValueNotifier<SyncStatus>(const SyncStatus());
+
+  List<String> get _tablesForDevice {
+    if (_isOwnerDevice || Session.deviceAccess == 'manager') return GymDb.syncTables;
+    const receptionRestricted = {'expenses', 'cash_book', 'suppliers', 'supplier_payments'}; // opening_balances: member dues sahi dikhane ke liye reception ko bhi chahiye
+    return GymDb.syncTables.where((table) => !receptionRestricted.contains(table)).toList();
+  }
 
   bool _running = false;
   bool _again = false;
@@ -213,16 +220,21 @@ class GymSync {
       await _repullOnceForCursorFix();
       final cloud = await _cloud(code);
       // Hifazat: sirf Firebase Console mein add devices hi is gym ka data parh / likh sakte hain (rules).
-      // (Har sync par nahi — 6 ghante mein ek dafa; hata diya gaya device waise bhi agli query par ruk jata hai.)
+      // Device access policy is refreshed every 15 minutes; Firestore rules enforce it on every request.
       final p0 = await SharedPreferences.getInstance();
+      // Restore the last verified device policy before deciding which tables this device may push.
+      _isOwnerDevice = p0.getBool('sync_device_owner') ?? false;
       final memberMark = '${cloud.uid}|$code';
       final checkedAt = p0.getInt('sync_member_ok_at') ?? 0;
       final nowMs0 = DateTime.now().millisecondsSinceEpoch;
-      if (p0.getString('sync_member_ok') != memberMark || nowMs0 - checkedAt > 6 * 3600 * 1000 || nowMs0 < checkedAt) {
+      if (p0.getString('sync_member_ok') != memberMark || nowMs0 - checkedAt > 15 * 60 * 1000 || nowMs0 < checkedAt) {
         _reads++;
         final memberErr = await _checkMember(cloud, code);
         if (memberErr != null) {
+          _isOwnerDevice = false;
           await p0.remove('sync_member_ok');
+          await p0.remove('sync_device_owner');
+          await Session.applyDeviceAccess(owner: false, access: 'reception');
           status.value = status.value.copyWith(running: false, ok: false, message: memberErr);
           return memberErr;
         }
@@ -243,12 +255,13 @@ class GymSync {
       final full = state == null || state.isEmpty || nowMs0 - fullAt > 6 * 3600 * 1000 || nowMs0 < fullAt;
 
       var pushed = 0;
-      for (final t in GymDb.syncTables) {
+      for (final t in _tablesForDevice) {
         pushed += await _push(cloud, t);
       }
       var pulled = 0;
       var membersPulled = 0;
-      for (final t in GymDb.syncTables) {
+      for (final t in _tablesForDevice) {
+        if (t == 'audit_log' && !_isOwnerDevice) continue; // staff can append audit events; only owner may read them.
         final seenKey = 'sync_seen_${code}_$t';
         final stamp = state?[t] ?? 0;
         if (!full && stamp <= (p0.getInt(seenKey) ?? 0)) continue; // is table mein kuch naya nahi
@@ -331,9 +344,18 @@ class GymSync {
             'Firebase میں یہ ڈیوائس جم "$g" میں ہے، ایپ میں "$code" ہے۔ دونوں ایک جیسے کریں۔');
       }
       _isOwnerDevice = m['owner'] == true;
+      final access = '${m['access'] ?? 'reception'}'.trim().toLowerCase();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('sync_device_owner', _isOwnerDevice);
+      await Session.applyDeviceAccess(owner: _isOwnerDevice, access: access);
       return null;
     } catch (e) {
-      if (_isDenied(e)) return null; // purane rules: gym_members parhne ki ijazat nahi — tables batayenge
+      if (_isDenied(e)) {
+        return Loc.t(
+          'Cannot verify this device role. Publish the latest firebase/firestore.rules and try again.',
+          'اس ڈیوائس کا رول verify نہیں ہو سکا۔ تازہ firebase/firestore.rules شائع کریں اور دوبارہ کوشش کریں۔',
+        );
+      }
       rethrow;
     }
   }
@@ -429,6 +451,12 @@ class GymSync {
 
   Future<int> _push(_Cloud cloud, String table) async {
     final db = await GymDb.instance.database;
+    // Staff accounts and gym-wide settings are authoritative on the owner device only.
+    // Non-owner devices still pull them, but must not attempt writes that Firestore rejects.
+    if (!_isOwnerDevice && (table == 'users' || table == 'settings')) {
+      await db.update(table, {'dirty': 0}, where: 'dirty = 1');
+      return 0;
+    }
     var total = 0;
     for (var round = 0; round < 100; round++) {
       final rows = await db.query(table, where: 'dirty = 1', limit: _pushBatch);

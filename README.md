@@ -69,6 +69,9 @@ App ID: `com.hannasolutions.fitness` (Hanna POS ke saath alag install hoti hai).
    - field `gym` (string) = Gym Code (bilkul wahi, bade harf)
    - field `name` (string) = "Reception phone" waghera (ikhtiyari)
    - malik ke phone par field `owner` (boolean) = **true** (app se devices dekh / hata sakta hai)
+   - baqi devices par field `access` (string) = `manager` ya `reception` (na likha ho to **reception**). Device ki hadd
+     se upar koi login kaam nahi karta (reception wale tablet par owner ka login bhi reception jitna). Tafseel:
+     `docs/SECURITY_ROLES.md`.
 7. Device par dobara Sync. Tafseel: `docs/CLOUD_SYNC_SETUP.md`.
 
 ### Sync kam se kam quota mein

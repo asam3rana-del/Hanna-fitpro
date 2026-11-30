@@ -243,6 +243,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> with AutoRefr
         'void' => Loc.t('Bill cancelled', 'بل منسوخ'),
         'return' => Loc.t('Customer returned', 'گاہک نے واپس کیا'),
         'purchase_return' => Loc.t('Returned to supplier', 'سپلائر کو واپس'),
+        'opening' => Loc.t('Opening stock', 'ابتدائی اسٹاک'),
         _ => Loc.t('Adjusted', 'درستی'),
       };
 

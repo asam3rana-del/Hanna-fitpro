@@ -67,9 +67,10 @@ class SupplierRepo {
       'SELECT s.*, '
       "(SELECT COALESCE(SUM($movePayableSql), 0) FROM stock_moves WHERE supplier_id = s.id AND deleted = 0 "
       "AND kind IN ('purchase', 'purchase_return') AND date <= ?) - "
-      '(SELECT COALESCE(SUM(amount), 0) FROM supplier_payments WHERE supplier_id = s.id AND deleted = 0 AND date <= ?) AS bal '
+      '(SELECT COALESCE(SUM(amount), 0) FROM supplier_payments WHERE supplier_id = s.id AND deleted = 0 AND date <= ?) + '
+      "(SELECT COALESCE(SUM(amount), 0) FROM opening_balances ob WHERE ob.entity_type = 'supplier' AND ob.entity_id = s.id AND ob.deleted = 0 AND ob.date <= ?) AS bal "
       'FROM suppliers s WHERE s.deleted = 0 ${activeOnly ? 'AND s.active = 1' : ''} ORDER BY s.name COLLATE NOCASE',
-      [asOf, asOf],
+      [asOf, asOf, asOf],
     );
     return r.map(Supplier.fromMap).toList();
   }
@@ -102,14 +103,19 @@ class SupplierRepo {
   /// Supplier ko paisa diya (udhaar kam). [amount] manfi = supplier ne hamein lautaya.
   static Future<void> pay(Supplier s, {required double amount, required String method, String note = '', DateTime? date}) async {
     Perm.require(Perm.canManage, 'pay supplier');
-    if (amount.abs() < 0.01) throw ArgumentError('Enter the amount');
-    final id = await _db.insert('supplier_payments', {
+    if (!amount.isFinite || amount.abs() < 0.01) throw ArgumentError('Enter a valid non-zero amount');
+    if (method.trim().isEmpty) throw ArgumentError('Choose a payment method');
+    final id = await _db.atomic((tx) async {
+      final supplier = await tx.rows('SELECT id FROM suppliers WHERE id = ? AND deleted = 0', [s.id]);
+      if (supplier.isEmpty) throw ArgumentError('Supplier not found');
+      return tx.insert('supplier_payments', {
       'supplier_id': s.id,
       'date': Fmt.ymd(date ?? Fmt.today()),
       'amount': amount,
       'method': method,
       'note': note,
       'by_user': Session.displayName.isEmpty ? (Session.username ?? '') : Session.displayName,
+      });
     });
     await Audit.log('supplier_payment', entity: 'supplier_payments', entityId: id,
         summary: '${s.name} · $method${note.isEmpty ? '' : ' · $note'}', amount: amount);
@@ -145,6 +151,20 @@ class SupplierRepo {
         paid: mDbl(p, 'amount'),
         method: mStr(p, 'method').isEmpty ? 'Cash' : mStr(p, 'method'),
         createdAt: mInt(p, 'created_at'),
+      ));
+    }
+    for (final o in await _db.rows(
+      "SELECT * FROM opening_balances WHERE entity_type = 'supplier' AND entity_id = ? AND deleted = 0",
+      [supplierId],
+    )) {
+      out.add(SupplierEntry(
+        date: mStr(o, 'date'),
+        kind: 'opening',
+        text: mStr(o, 'note').isEmpty ? 'Opening balance' : mStr(o, 'note'),
+        bill: mDbl(o, 'amount'),
+        paid: 0,
+        method: 'Opening',
+        createdAt: mInt(o, 'created_at'),
       ));
     }
     out.sort((a, b) {
@@ -183,7 +203,11 @@ class SupplierRepo {
       'AND supplier_id NOT IN (SELECT id FROM suppliers WHERE deleted = 0)',
       [asOf],
     );
-    final o = orphan - orphanPay;
+    final orphanOpening = await _db.sum(
+      "SELECT COALESCE(SUM(amount), 0) FROM opening_balances WHERE entity_type = 'supplier' AND deleted = 0 AND date <= ? AND (entity_id IS NULL OR entity_id = '' OR entity_id NOT IN (SELECT id FROM suppliers WHERE deleted = 0))",
+      [asOf],
+    );
+    final o = orphan - orphanPay + orphanOpening;
     if (o > 0.5) owe += o;
     if (o < -0.5) adv += -o;
     return (owe, adv, n);

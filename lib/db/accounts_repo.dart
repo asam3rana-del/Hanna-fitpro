@@ -7,6 +7,19 @@ import 'supplier_repo.dart';
 
 GymDb get _db => GymDb.instance;
 
+/// Validate dates before SQL: report queries compare ISO date strings lexically.
+void _requireYmd(String value, String field) {
+  if (!RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {
+    throw ArgumentError('$field must use YYYY-MM-DD format');
+  }
+  final parsed = DateTime.tryParse(value);
+  if (parsed == null || parsed.year.toString().padLeft(4, '0') != value.substring(0, 4) ||
+      parsed.month.toString().padLeft(2, '0') != value.substring(5, 7) ||
+      parsed.day.toString().padLeft(2, '0') != value.substring(8, 10)) {
+    throw ArgumentError('$field must be a valid calendar date');
+  }
+}
+
 /// Kisi bhi muddat (ek din / mahina / saal) ka poora hisaab — Daily Summary aur Profit & Loss dono isi se.
 class AccountSummary {
   final String from;
@@ -91,6 +104,9 @@ class AccountSummary {
   double get netCash => totalIn - totalOut;
 
   static Future<AccountSummary> load(String from, String to) async {
+    _requireYmd(from, 'Start date');
+    _requireYmd(to, 'End date');
+    if (from.compareTo(to) > 0) throw ArgumentError('Start date cannot be after end date');
     final args = [from, to];
     Future<Map<String, double>> grouped(String sql) async {
       final out = <String, double>{};
@@ -234,7 +250,8 @@ class AccountSummary {
 class BalanceSheet {
   final String asOf;
   final Map<String, double> cashByMethod; // Cash, JazzCash, Bank…
-  final double stockValue; // khareed qeemat par
+  final double stockValue; // value of stock with a recorded historical purchase cost
+  final double uncostedStockQty; // positive stock with no purchase-cost record by asOf
   final double receivables; // members ka baqaya (fees + counter udhaar)
   final int debtors;
   final double advances; // members ne pehle diya (hamara dena)
@@ -247,11 +264,13 @@ class BalanceSheet {
   final double profitToDate; // shuru se is tareekh tak (accrual)
   final double purchasesNet; // shuru se
   final double cogs; // shuru se
+  final double openingLedgerEquity; // balancing equity for imported customer/supplier cut-over ledgers
 
   const BalanceSheet({
     required this.asOf,
     required this.cashByMethod,
     required this.stockValue,
+    this.uncostedStockQty = 0,
     required this.receivables,
     required this.debtors,
     required this.advances,
@@ -264,22 +283,26 @@ class BalanceSheet {
     required this.profitToDate,
     required this.purchasesNet,
     required this.cogs,
+    this.openingLedgerEquity = 0,
   });
 
   double get cash => cashByMethod.values.fold(0.0, (a, b) => a + b);
   double get totalAssets => cash + stockValue + receivables + supplierAdvance;
+  bool get stockValuationComplete => uncostedStockQty <= 0.0001;
+  bool get isBalanced => difference.abs() < 0.01 && stockValuationComplete;
   double get totalLiabilities => advances + supplierPayable;
   double get netWorth => totalAssets - totalLiabilities;
 
   /// Stock ki asal maliyat - kitabi maliyat (khareed - bika). Manfi = nuksan (toot, expire, chori), musbat = faida.
   double get stockAdjustment => stockValue - (purchasesNet - cogs);
   double get ownerCapital => capital - drawings;
-  double get totalEquity => ownerCapital + profitToDate + stockAdjustment;
+  double get totalEquity => ownerCapital + profitToDate + stockAdjustment + openingLedgerEquity;
 
   /// Hisaab ki jaanch: Assets - Liabilities aur Equity ka farq (0 hona chahiye).
   double get difference => netWorth - totalEquity;
 
   static Future<BalanceSheet> load(String asOf) async {
+    _requireYmd(asOf, 'Balance Sheet date');
     const start = '0000-01-01';
     final all = await AccountSummary.load(start, asOf);
     // Cash / bank: shuru se aaj tak har tareeqe ka baqi.
@@ -288,20 +311,28 @@ class BalanceSheet {
     all.cashOut.forEach((k, v) => byMethod[k] = (byMethod[k] ?? 0) - v);
     byMethod.removeWhere((_, v) => v.abs() < 0.009);
 
-    // Stock: is tareekh tak ki qty x us waqt ki khareed qeemat (us tareekh se pehle ki aakhri khareed; na ho to
-    // product ki qeemat) — purani tareekh ki balance sheet aaj ki qeemat se nahi badalti.
+    // Historical valuation uses only a purchase cost recorded on/before [asOf].
+    // Do not fall back to mutable products.cost: it can silently rewrite old Balance Sheets.
+    // This remains latest-known purchase cost, NOT FIFO; stock without a cost record is reported separately.
     final stockRows = await _db.rows(
-      'SELECT p.id, COALESCE((SELECT x.cost FROM stock_moves x WHERE x.product_id = p.id AND x.deleted = 0 '
-      "AND x.kind = 'purchase' AND x.cost > 0 AND x.date <= ? ORDER BY x.date DESC, x.created_at DESC LIMIT 1), p.cost) AS cost, "
+      'SELECT p.id, '
+      '(SELECT x.cost FROM stock_moves x WHERE x.product_id = p.id AND x.deleted = 0 '
+      "AND (x.kind = 'opening' OR (x.kind = 'purchase' AND x.cost > 0)) AND x.date <= ? ORDER BY x.date DESC, x.created_at DESC LIMIT 1) AS cost, "
       'COALESCE(SUM(sm.qty), 0) AS q FROM products p '
       'LEFT JOIN stock_moves sm ON sm.product_id = p.id AND sm.deleted = 0 AND sm.date <= ? '
       "WHERE p.deleted = 0 AND p.kind = 'item' GROUP BY p.id",
       [asOf, asOf],
     );
     var stock = 0.0;
+    var uncostedStockQty = 0.0;
     for (final r in stockRows) {
       final q = mDbl(r, 'q');
-      if (q > 0) stock += q * mDbl(r, 'cost');
+      if (q <= 0) continue;
+      if (r['cost'] == null || mDbl(r, 'cost') <= 0) {
+        uncostedStockQty += q;
+      } else {
+        stock += q * mDbl(r, 'cost');
+      }
     }
 
     // Har member ka baqaya is tareekh tak: fees (shuru ho chuki) + counter udhaar - payments.
@@ -309,9 +340,10 @@ class BalanceSheet {
       'SELECT m.id, '
       "(SELECT COALESCE(SUM(total), 0) FROM memberships WHERE member_id = m.id AND deleted = 0 AND status != 'cancelled' AND start_date <= ?) + "
       "(SELECT COALESCE(SUM(total - paid), 0) FROM sales WHERE member_id = m.id AND deleted = 0 AND status != 'void' AND date <= ?) - "
-      '(SELECT COALESCE(SUM(amount), 0) FROM payments WHERE member_id = m.id AND deleted = 0 AND paid_on <= ?) AS d '
+      '(SELECT COALESCE(SUM(amount), 0) FROM payments WHERE member_id = m.id AND deleted = 0 AND paid_on <= ?) + '
+      "(SELECT COALESCE(SUM(amount), 0) FROM opening_balances ob WHERE ob.entity_type = 'customer' AND ob.entity_id = m.id AND ob.deleted = 0 AND ob.date <= ?) AS d "
       'FROM members m',
-      [asOf, asOf, asOf],
+      [asOf, asOf, asOf, asOf],
     );
     var recv = 0.0, adv = 0.0;
     var debtors = 0, creditors = 0;
@@ -327,6 +359,10 @@ class BalanceSheet {
     }
 
     final (owe, supAdv, owedCount) = await SupplierRepo.totals(asOf: asOf);
+    final openingLedgerEquity = await _db.sum(
+      "SELECT COALESCE(SUM(CASE WHEN entity_type = 'customer' THEN amount WHEN entity_type = 'supplier' THEN -amount ELSE 0 END), 0) FROM opening_balances WHERE deleted = 0 AND date <= ?",
+      [asOf],
+    );
     return BalanceSheet(
       asOf: asOf,
       supplierPayable: owe,
@@ -334,6 +370,7 @@ class BalanceSheet {
       supplierAdvance: supAdv,
       cashByMethod: byMethod,
       stockValue: stock,
+      uncostedStockQty: uncostedStockQty,
       receivables: recv,
       debtors: debtors,
       advances: adv,
@@ -343,6 +380,7 @@ class BalanceSheet {
       profitToDate: all.profitAccrual,
       purchasesNet: all.purchasesNet,
       cogs: all.cogs,
+      openingLedgerEquity: openingLedgerEquity,
     );
   }
 }
@@ -391,7 +429,9 @@ class CashBookRepo {
 
   static Future<void> add({required String kind, required double amount, required String method, String note = '', DateTime? date}) async {
     Perm.require(Perm.isOwner, 'cash book');
-    if (!kinds.contains(kind) || amount <= 0) throw ArgumentError('Enter an amount');
+    if (!kinds.contains(kind)) throw ArgumentError('Choose a valid cash book entry type');
+    if (!amount.isFinite || amount <= 0) throw ArgumentError('Enter a positive valid amount');
+    if (method.trim().isEmpty) throw ArgumentError('Choose a payment method');
     final id = await _db.insert('cash_book', {
       'date': Fmt.ymd(date ?? Fmt.today()),
       'kind': kind,
@@ -405,6 +445,9 @@ class CashBookRepo {
 
   static Future<void> delete(CashEntry e) async {
     Perm.require(Perm.isOwner, 'cash book');
+    if (e.note.startsWith('Opening import ')) {
+      throw ArgumentError('Imported opening cash is append-only; use a separately documented correction entry');
+    }
     await _db.softDelete('cash_book', e.id);
     await Audit.log('cash_entry_delete', entity: 'cash_book', entityId: e.id, summary: '${e.kind} · ${e.date}', amount: e.amount);
   }

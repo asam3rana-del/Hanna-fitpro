@@ -174,7 +174,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _setLogin(String m) async {
-    await UserRepository.instance.setSetting('login_method', m);
+    try {
+      await UserRepository.instance.setSetting('login_method', m);
+    } catch (e) {
+      if (mounted) toast(context, Loc.t('Only the owner can change this', 'یہ صرف مالک بدل سکتا ہے'));
+      return;
+    }
     AppLock.instance.updateCachedLoginMethod(m);
     setState(() => _loginMethod = m);
   }
@@ -323,7 +328,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final canEdit = Session.canManage;
+    // Gym ki settings poore gym par lagti hain (sync) — sirf owner badal sakta hai (Perm.authorizeWrite + rules).
+    final canEdit = Session.isAdmin;
     return Scaffold(
       backgroundColor: pal.bg,
       appBar: gymAppBar(Loc.t('Settings', 'سیٹنگز')),

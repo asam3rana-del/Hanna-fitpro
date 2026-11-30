@@ -185,6 +185,7 @@ class _TrainersScreenState extends State<TrainersScreen> with AutoRefresh {
               final com = Fmt.toDouble(comm.text);
               if (sal <= 0 && com <= 0) return;
               final today = Fmt.todayYmd();
+              try {
               if (sal > 0) {
                 await ExpenseRepo.create(Expense(
                     id: '', category: 'Salaries', amount: sal, date: today, paidTo: t.name, method: method, note: 'Salary $month'));
@@ -192,6 +193,10 @@ class _TrainersScreenState extends State<TrainersScreen> with AutoRefresh {
               if (com > 0) {
                 await ExpenseRepo.create(Expense(
                     id: '', category: 'Trainer Commission', amount: com, date: today, paidTo: t.name, method: method, note: 'PT commission $month'));
+              }
+              } catch (err) {
+                if (ctx.mounted) toast(ctx, err is ArgumentError ? '${err.message}' : '$err');
+                return;
               }
               if (ctx.mounted) Navigator.pop(ctx);
               if (mounted) toast(context, Loc.t('Saved in expenses ✓', 'اخراجات میں محفوظ ✓'));

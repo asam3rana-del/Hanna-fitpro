@@ -105,7 +105,9 @@ class _MembershipFormState extends State<_MembershipForm> {
       return;
     }
     setState(() => _busy = true);
-    final msId = await MembershipRepo.create(
+    final String msId;
+    try {
+      msId = await MembershipRepo.create(
       memberId: widget.summary.member.id,
       plan: _plan,
       planName: name,
@@ -118,16 +120,27 @@ class _MembershipFormState extends State<_MembershipForm> {
       discount: Fmt.toDouble(_discount.text),
       note: _note.text.trim(),
     );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      toast(context, e is ArgumentError ? '${e.message}' : '$e');
+      return;
+    }
     final paid = Fmt.toDouble(_paid.text);
     Payment? payment;
     if (paid > 0) {
-      payment = await PaymentRepo.create(
-        memberId: widget.summary.member.id,
-        membershipId: msId,
-        amount: paid,
-        method: _method,
-        note: name,
-      );
+      try {
+        payment = await PaymentRepo.create(
+          memberId: widget.summary.member.id,
+          membershipId: msId,
+          amount: paid,
+          method: _method,
+          note: name,
+        );
+      } catch (e) {
+        // Membership ban chuki; payment baad mein "Fee lein" se. Ghalti dikhao.
+        if (mounted) toast(context, e is ArgumentError ? '${e.message}' : '$e');
+      }
     }
     if (!mounted) return;
     // Sheet band; receipt bahar wala function dikhata hai (is sheet ka context ab nahi rahega).
@@ -330,15 +343,21 @@ class _PaymentFormState extends State<_PaymentForm> {
       return;
     }
     setState(() => _busy = true);
-    final p = await PaymentRepo.create(
-      memberId: widget.summary.member.id,
-      amount: amt,
-      method: _method,
-      date: _date,
-      note: _note.text.trim(),
-    );
-    if (!mounted) return;
-    Navigator.pop<Payment>(context, p);
+    try {
+      final p = await PaymentRepo.create(
+        memberId: widget.summary.member.id,
+        amount: amt,
+        method: _method,
+        date: _date,
+        note: _note.text.trim(),
+      );
+      if (!mounted) return;
+      Navigator.pop<Payment>(context, p);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      toast(context, e is ArgumentError ? '${e.message}' : '$e');
+    }
   }
 
   @override

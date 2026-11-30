@@ -6,6 +6,46 @@ import 'package:hanna_fitness/db/supplier_repo.dart';
 import 'package:hanna_fitness/models/shop_models.dart';
 
 void main() {
+  test('report date validation rejects malformed and reversed ranges before database access', () async {
+    await expectLater(AccountSummary.load('2026-02-30', '2026-03-01'), throwsArgumentError);
+    await expectLater(AccountSummary.load('2026-03-02', '2026-03-01'), throwsArgumentError);
+    await expectLater(AccountSummary.load('2026/03/01', '2026-03-01'), throwsArgumentError);
+    await expectLater(BalanceSheet.load('not-a-date'), throwsArgumentError);
+  });
+
+  test('balance sheet marks stock valuation incomplete when positive stock lacks cost history', () {
+    final b = BalanceSheet(
+      asOf: '2026-11-30', cashByMethod: const {}, stockValue: 0,
+      uncostedStockQty: 12, receivables: 0, debtors: 0, advances: 0,
+      creditors: 0, capital: 0, drawings: 0, profitToDate: 0,
+      purchasesNet: 0, cogs: 0,
+    );
+    expect(b.stockValuationComplete, isFalse);
+    expect(b.isBalanced, isFalse);
+  });
+
+  test('opening customer/supplier balances contribute balancing opening equity', () {
+    final b = BalanceSheet(
+      asOf: '2026-11-30', cashByMethod: const {}, stockValue: 0,
+      receivables: 100, debtors: 1, advances: 0, creditors: 0,
+      supplierPayable: 40, suppliersOwed: 1, capital: 0, drawings: 0,
+      profitToDate: 0, purchasesNet: 0, cogs: 0, openingLedgerEquity: 60,
+    );
+    expect(b.totalAssets, 100);
+    expect(b.totalLiabilities, 40);
+    expect(b.totalEquity, 60);
+    expect(b.difference.abs() < 0.01, isTrue);
+  });
+
+  test('balance sheet is verified when arithmetic and stock valuation are complete', () {
+    final b = BalanceSheet(
+      asOf: '2026-11-30', cashByMethod: const {'Cash': 100}, stockValue: 0,
+      receivables: 0, debtors: 0, advances: 0, creditors: 0,
+      capital: 100, drawings: 0, profitToDate: 0, purchasesNet: 0, cogs: 0,
+    );
+    expect(b.difference.abs() < 0.01, isTrue);
+    expect(b.isBalanced, isTrue);
+  });
   test('summary maths: returns, refunds, profit (cash and accrual)', () {
     const s = AccountSummary(
       from: '2026-11-29',

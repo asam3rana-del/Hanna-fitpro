@@ -352,11 +352,12 @@ class _CloudSetupScreenState extends State<CloudSetupScreen> {
           Loc.t(
               'Owner adds this device once in Firebase Console > Firestore Database > Start collection "gym_members" > '
                   'Document ID = this Device ID > field gym (string) = ${code.isEmpty ? 'your Gym Code' : code} '
-                  '(on the owner\'s phone also add field owner (boolean) = true). Then Save & Sync. Without this, nobody can '
-                  'open your data — even with your Firebase file and Gym Code.',
+                  '(on the owner\'s phone also add owner (boolean) = true; on other devices set access (string) = manager or reception). '
+                  'If access is missing it defaults to reception. Then Save & Sync. Without approval, nobody can open your data — even with your Firebase file and Gym Code.',
               'مالک اس ڈیوائس کو ایک بار Firebase Console > Firestore Database > collection "gym_members" میں شامل کرے: '
                   'Document ID = یہ Device ID، field gym (string) = ${code.isEmpty ? 'آپ کا جم کوڈ' : code} '
-                  '(مالک کے فون پر field owner (boolean) = true بھی)۔ پھر محفوظ اور سنک۔ اس کے بغیر کوئی ڈیٹا نہیں کھول سکتا، '
+                  '(مالک کے فون پر owner (boolean) = true؛ باقی ڈیوائسز پر access (string) = manager یا reception رکھیں۔ '
+                  'access نہ ہو تو reception سمجھا جائے گا۔ پھر محفوظ اور سنک۔ منظوری کے بغیر کوئی ڈیٹا نہیں کھول سکتا، '
                   'چاہے Firebase فائل اور جم کوڈ اس کے پاس ہوں۔'),
           style: TextStyle(color: pal.muted, fontSize: 12),
         ),

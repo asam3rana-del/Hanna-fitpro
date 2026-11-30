@@ -533,17 +533,23 @@ class _CheckoutFormState extends State<_CheckoutForm> {
   Future<void> _save() async {
     final paid = _member == null ? _total : Fmt.toDouble(_paid.text);
     setState(() => _busy = true);
-    final sale = await ShopRepo.checkout(
-      lines: widget.lines,
-      byId: widget.byId,
-      memberId: _member?.member.id,
-      customerName: _member == null ? _name.text.trim() : '',
-      discount: Fmt.toDouble(_discount.text),
-      paid: paid,
-      method: _method,
-      note: _note.text.trim(),
-    );
-    if (mounted) Navigator.pop<Sale>(context, sale);
+    try {
+      final sale = await ShopRepo.checkout(
+        lines: widget.lines,
+        byId: widget.byId,
+        memberId: _member?.member.id,
+        customerName: _member == null ? _name.text.trim() : '',
+        discount: Fmt.toDouble(_discount.text),
+        paid: paid,
+        method: _method,
+        note: _note.text.trim(),
+      );
+      if (mounted) Navigator.pop<Sale>(context, sale);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      toast(context, e is ArgumentError ? '${e.message}' : '$e');
+    }
   }
 
   @override

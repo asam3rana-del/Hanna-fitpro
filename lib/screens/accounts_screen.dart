@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../db/accounts_repo.dart';
+import '../db/accounting_audit_repo.dart';
 import '../db/shop_repo.dart';
 import '../db/user_repository.dart';
 import '../models/shop_models.dart';
@@ -11,6 +12,7 @@ import '../utils/fmt.dart';
 import '../utils/loc.dart';
 import '../widgets/refresh.dart';
 import '../widgets/ui.dart';
+import 'opening_balance_screen.dart';
 import 'products_screen.dart';
 import 'shop_sales_screen.dart';
 import 'suppliers_screen.dart';
@@ -30,6 +32,12 @@ class AccountsScreen extends StatelessWidget {
           pal.green, const ProfitLossScreen(), null),
       (Icons.account_balance_outlined, Loc.t('Balance Sheet', 'بیلنس شیٹ'), Loc.t('Cash, stock, dues, capital', 'نقد، اسٹاک، بقایا، سرمایہ'),
           pal.blue, const BalanceSheetScreen(), null),
+      if (Perm.isOwner || Perm.canManage)
+        (Icons.fact_check_outlined, Loc.t('Accounting Reconciliation', 'اکاؤنٹنگ جانچ'), Loc.t('Find orphan records, invalid amounts and ledger differences', 'غیر منسلک ریکارڈ، غلط رقوم اور کھاتوں کا فرق تلاش کریں'),
+            pal.purple, const AccountingAuditScreen(), null),
+      if (Perm.isOwner)
+        (Icons.flag_outlined, Loc.t('Opening Balances', 'ابتدائی بیلنس'), Loc.t('Old cash, member dues, supplier balance, stock', 'پرانا نقد، ممبر بقایا، سپلائر، اسٹاک'),
+            pal.amber, const OpeningBalanceScreen(), null),
       (Icons.receipt_long_outlined, Loc.t('Sales & Sale Returns', 'سیل اور سیل ریٹرن'), Loc.t('All counter bills', 'کاؤنٹر کے تمام بل'),
           pal.gold, const ShopSalesScreen(), null),
       (Icons.local_shipping_outlined, Loc.t('Purchases & Purchase Returns', 'خرید اور پرچیز ریٹرن'), Loc.t('Stock bought / returned', 'خریدا / واپس کیا مال'),
@@ -273,6 +281,7 @@ class _ProfitLossScreenState extends State<ProfitLossScreen> with AutoRefresh {
   bool _year = false;
   DateTimeRange? _custom;
   AccountSummary? _s;
+  double _uncosted = 0; // FIFO: bika maal jis ki khareed qeemat darj nahi thi
 
   @override
   void initState() {
@@ -299,7 +308,13 @@ class _ProfitLossScreenState extends State<ProfitLossScreen> with AutoRefresh {
   Future<void> _load() async {
     final (f, t) = _range;
     final s = await AccountSummary.load(f, t);
-    if (mounted) setState(() => _s = s);
+    final u = await ShopRepo.uncostedSalesQty(f, t);
+    if (mounted) {
+      setState(() {
+        _s = s;
+        _uncosted = u;
+      });
+    }
   }
 
   void _shift(int n) {
@@ -365,7 +380,13 @@ class _ProfitLossScreenState extends State<ProfitLossScreen> with AutoRefresh {
                 _row(Loc.t('Total income', 'کل آمدنی'), s.feesBilled + s.salesNet, bold: true),
               ]),
               _section(Loc.t('Cost of goods sold', 'بکے مال کی لاگت'), [
-                _row(Loc.t('Cost of counter items sold', 'بکے مال کی خرید قیمت'), s.cogs, minus: true),
+                _row(Loc.t('Cost of counter items sold (FIFO)', 'بکے مال کی خرید قیمت (FIFO)'), s.cogs, minus: true),
+                if (_uncosted > 0.0001)
+                  Text(
+                    Loc.t('${Fmt.decimal(_uncosted)} units sold had no purchase cost recorded (stock added by adjustment) — enter purchases with cost for exact profit.',
+                        '${Fmt.decimal(_uncosted)} یونٹس کی خرید قیمت درج نہیں تھی (درستی سے ڈالا اسٹاک) — درست منافع کے لیے خرید قیمت کے ساتھ درج کریں۔'),
+                    style: TextStyle(color: pal.amber, fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
                 _divider(),
                 _row(Loc.t('Gross profit', 'مجموعی منافع'), s.feesBilled + s.counterProfit, bold: true, color: pal.green),
               ]),
@@ -390,6 +411,96 @@ class _ProfitLossScreenState extends State<ProfitLossScreen> with AutoRefresh {
           ]),
         ),
       ),
+    );
+  }
+}
+
+// ======================================================================= accounting reconciliation
+
+class AccountingAuditScreen extends StatefulWidget {
+  const AccountingAuditScreen({super.key});
+
+  @override
+  State<AccountingAuditScreen> createState() => _AccountingAuditScreenState();
+}
+
+class _AccountingAuditScreenState extends State<AccountingAuditScreen> with AutoRefresh {
+  DateTime _asOf = Fmt.today();
+  AccountingAuditReport? _report;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void onDataChanged() => _load();
+
+  Future<void> _load() async {
+    try {
+      final report = await AccountingAuditRepo.load(Fmt.ymd(_asOf));
+      if (mounted) setState(() { _report = report; _error = null; });
+    } catch (e) {
+      if (mounted) setState(() { _report = null; _error = e.toString(); });
+    }
+  }
+
+  Future<void> _pick() async {
+    final d = await showDatePicker(context: context, initialDate: _asOf,
+        firstDate: DateTime.utc(2020), lastDate: Fmt.today());
+    if (d == null) return;
+    setState(() { _asOf = DateTime.utc(d.year, d.month, d.day); _report = null; });
+    _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = _report;
+    return Scaffold(
+      backgroundColor: pal.bg,
+      appBar: gymAppBar(Loc.t('Accounting Reconciliation', 'اکاؤنٹنگ جانچ'),
+          subtitle: Loc.t('Read-only checks up to ${Fmt.dateOf(_asOf)}', '${Fmt.dateOf(_asOf)} تک صرف جانچ'),
+          actions: [IconButton(icon: Icon(Icons.event, color: pal.gold), onPressed: _pick)]),
+      body: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 800),
+        child: r == null
+            ? Center(child: _error == null ? CircularProgressIndicator(color: pal.gold) : Padding(
+                padding: const EdgeInsets.all(20), child: Text(_error!, style: TextStyle(color: pal.red))))
+            : ListView(padding: const EdgeInsets.all(16), children: [
+                PCard(borderColor: r.isClean ? pal.green : pal.red, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [Icon(r.isClean ? Icons.verified : Icons.warning_amber_rounded,
+                      color: r.isClean ? pal.green : pal.red), const SizedBox(width: 10),
+                    Expanded(child: Text(r.isClean ? Loc.t('No reconciliation issues found', 'اکاؤنٹنگ جانچ میں مسئلہ نہیں ملا')
+                        : Loc.t('${r.issues.length} issue(s) need review', '${r.issues.length} مسائل کی جانچ ضروری ہے'),
+                        style: TextStyle(color: pal.ink, fontWeight: FontWeight.w900, fontSize: 16))) ]),
+                  const SizedBox(height: 8),
+                  Text(Loc.t('Balance Sheet difference: ${Fmt.money(r.balanceSheet.difference)}',
+                      'بیلنس شیٹ کا فرق: ${Fmt.money(r.balanceSheet.difference)}'), style: TextStyle(color: pal.ink)),
+                  Text(Loc.t('This report is read-only. It does not alter or auto-correct your accounts.',
+                      'یہ رپورٹ صرف جانچ کرتی ہے؛ آپ کے کھاتوں میں خودکار تبدیلی نہیں کرتی۔'),
+                      style: TextStyle(color: pal.muted, fontSize: 12)),
+                ])),
+                for (final f in r.findings)
+                  Padding(padding: const EdgeInsets.only(top: 9), child: PCard(
+                    borderColor: f.hasIssue ? (f.blocking ? pal.red : pal.amber) : pal.green,
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Icon(f.hasIssue ? Icons.error_outline : Icons.check_circle_outline,
+                          color: f.hasIssue ? (f.blocking ? pal.red : pal.amber) : pal.green),
+                      const SizedBox(width: 10), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(f.title, style: TextStyle(color: pal.ink, fontWeight: FontWeight.w800)),
+                        const SizedBox(height: 3),
+                        Text(f.detail, style: TextStyle(color: pal.muted, fontSize: 12)),
+                        if (f.hasIssue) Text(f.code.startsWith('duplicate_')
+                            ? '${f.count} possible duplicate group(s) — verify manually'
+                            : '${f.count} record(s) · ${Fmt.money(f.amount)}',
+                            style: TextStyle(color: f.blocking ? pal.red : pal.amber, fontWeight: FontWeight.w800)),
+                        if (!f.hasIssue) Text(Loc.t('No issue detected', 'کوئی مسئلہ نہیں ملا'),
+                            style: TextStyle(color: pal.green, fontSize: 12, fontWeight: FontWeight.w700)),
+                      ])),
+                    ]),
+                  )),
+              ]))),
     );
   }
 }
@@ -460,6 +571,20 @@ class _BalanceSheetScreenState extends State<BalanceSheetScreen> with AutoRefres
                         ),
                       ),
                     ),
+                  if (!b.stockValuationComplete)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: PCard(
+                        borderColor: pal.amber,
+                        child: Text(
+                          Loc.t(
+                            'Stock valuation incomplete: ${Fmt.decimal(b.uncostedStockQty)} units have no purchase-cost record on or before this date. Enter opening/purchase cost before relying on this Balance Sheet.',
+                            'اسٹاک کی قیمت نامکمل ہے: ${Fmt.decimal(b.uncostedStockQty)} یونٹس کی اس تاریخ تک خرید لاگت موجود نہیں۔ اس بیلنس شیٹ پر اعتماد کرنے سے پہلے اوپننگ/خرید لاگت درج کریں۔',
+                          ),
+                          style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
                   _section(Loc.t('Assets (what the gym has)', 'اثاثے (جم کے پاس)'), [
                     for (final e in b.cashByMethod.entries) _row(e.key == 'Cash' ? Loc.t('Cash in hand', 'نقد ہاتھ میں') : e.key, e.value),
                     if (b.cashByMethod.isEmpty) _row(Loc.t('Cash in hand', 'نقد ہاتھ میں'), 0),
@@ -481,22 +606,25 @@ class _BalanceSheetScreenState extends State<BalanceSheetScreen> with AutoRefres
                     _row(Loc.t('Profit to date', 'اب تک کا منافع'), b.profitToDate, color: b.profitToDate >= 0 ? pal.green : pal.red),
                     _row(Loc.t('Stock adjustments', 'اسٹاک ایڈجسٹمنٹ'), b.stockAdjustment,
                         note: Loc.t('Damage, count difference, price change', 'خراب، گنتی کا فرق، قیمت کی تبدیلی')),
+                    if (b.openingLedgerEquity.abs() > 0.005)
+                      _row(Loc.t('Opening ledger equity', 'ابتدائی کھاتوں کا سرمایہ'), b.openingLedgerEquity,
+                          note: Loc.t('Balancing equity for imported customer/supplier opening balances', 'درآمد شدہ کسٹمر/سپلائر بیلنس کی متوازن انٹری')),
                     _divider(),
                     _row(Loc.t('Total equity', 'کل سرمایہ'), b.totalEquity, bold: true),
                   ]),
                   const SizedBox(height: 12),
                   PCard(
-                    borderColor: b.difference.abs() < 1 ? pal.green : pal.red,
+                    borderColor: b.isBalanced ? pal.green : pal.red,
                     child: Row(children: [
-                      Icon(b.difference.abs() < 1 ? Icons.verified_outlined : Icons.error_outline,
-                          color: b.difference.abs() < 1 ? pal.green : pal.red),
+                      Icon(b.isBalanced ? Icons.verified_outlined : Icons.error_outline,
+                          color: b.isBalanced ? pal.green : pal.red),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          b.difference.abs() < 1
-                              ? Loc.t('Balanced: assets − liabilities = equity', 'برابر: اثاثے − واجبات = سرمایہ')
-                              : Loc.t('Difference ${Fmt.money(b.difference)} — sync all devices and check again',
-                                  'فرق ${Fmt.money(b.difference)} — سب ڈیوائس سنک کر کے دوبارہ دیکھیں'),
+                          b.isBalanced
+                              ? Loc.t('Balanced: assets − liabilities = equity; stock cost is recorded', 'برابر: اثاثے − واجبات = سرمایہ؛ اسٹاک کی لاگت درج ہے')
+                              : Loc.t('Not fully verified. Difference: ${Fmt.money(b.difference)}. Check stock-cost warning and sync all devices.',
+                                  'مکمل تصدیق نہیں ہوئی۔ فرق: ${Fmt.money(b.difference)}۔ اسٹاک لاگت کی تنبیہ دیکھیں اور تمام ڈیوائسز سنک کریں۔'),
                           style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700),
                         ),
                       ),

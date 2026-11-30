@@ -7,6 +7,7 @@ import '../services/session.dart';
 import '../sync/device_tag.dart';
 import '../utils/fmt.dart';
 import 'gym_db.dart';
+import 'fifo_engine.dart';
 
 GymDb get _db => GymDb.instance;
 
@@ -119,26 +120,38 @@ class ShopRepo {
     DateTime? date,
   }) async {
     Perm.require(Perm.canAdjustStock, 'purchase');
+    if (productId.trim().isEmpty) throw ArgumentError('Choose a product');
+    if (!qty.isFinite || qty <= 0) throw ArgumentError('Quantity must be a positive number');
+    if (!cost.isFinite || cost < 0) throw ArgumentError('Unit cost cannot be negative');
     final total = qty * cost;
-    final paidNow = paid == null ? total : paid.clamp(0, total < 0 ? 0 : total).toDouble();
+    if (!total.isFinite) throw ArgumentError('Purchase amount is too large');
+    if (paid != null && (!paid.isFinite || paid < 0 || paid > total + 0.0001)) {
+      throw ArgumentError('Paid amount must be between 0 and the purchase total');
+    }
+    final paidNow = paid ?? total;
     if (total - paidNow > 0.5 && (supplierId == null || supplierId.isEmpty)) {
       throw ArgumentError('Choose the supplier for a purchase on credit');
     }
-    await _db.insert('stock_moves', {
-      'product_id': productId,
-      'qty': qty,
-      'kind': 'purchase',
-      'ref_id': null,
-      'date': Fmt.ymd(date ?? Fmt.today()),
-      'cost': cost,
-      'expiry': (expiry == null || expiry.isEmpty) ? null : expiry,
-      'supplier': supplier,
-      'supplier_id': supplierId,
-      'paid': paidNow,
-      'method': method,
-      'note': note,
+    await _db.atomic((tx) async {
+      final product = await tx.rows('SELECT id, active FROM products WHERE id = ? AND deleted = 0', [productId]);
+      if (product.isEmpty) throw ArgumentError('Product not found');
+      if ((product.first['active'] as num? ?? 1).toInt() == 0) throw ArgumentError('This product is inactive');
+      await tx.insert('stock_moves', {
+        'product_id': productId,
+        'qty': qty,
+        'kind': 'purchase',
+        'ref_id': null,
+        'date': Fmt.ymd(date ?? Fmt.today()),
+        'cost': cost,
+        'expiry': (expiry == null || expiry.isEmpty) ? null : expiry,
+        'supplier': supplier,
+        'supplier_id': supplierId,
+        'paid': paidNow,
+        'method': method,
+        'note': note,
+      });
+      if (cost > 0) await tx.update('products', productId, {'cost': cost});
     });
-    if (cost > 0) await _db.update('products', productId, {'cost': cost});
     final pr = await _db.byId('products', productId);
     await Audit.log('stock_in', entity: 'products', entityId: productId,
         summary: '${pr == null ? productId : mStr(pr, 'name')} +${_q(qty)}${supplier.isEmpty ? '' : ' · $supplier'}'
@@ -157,7 +170,7 @@ class ShopRepo {
         'kind': 'adjust',
         'ref_id': null,
         'date': Fmt.todayYmd(),
-        'cost': 0,
+        'cost': 0, // invoice qeemat nahi — FIFO isay "uncosted" ginta hai
         'expiry': null,
         'supplier': '',
         'note': note,
@@ -291,10 +304,22 @@ class ShopRepo {
     String method = 'Cash',
     String note = '',
   }) async {
+    if (lines.isEmpty) throw ArgumentError('Add at least one item to the bill');
+    if (!discount.isFinite || discount < 0) throw ArgumentError('Discount cannot be negative');
+    if (!paid.isFinite || paid < 0) throw ArgumentError('Paid amount cannot be negative');
+    for (final line in lines) {
+      if (!line.qty.isFinite || line.qty <= 0) throw ArgumentError('Item quantity must be positive');
+      if (!line.price.isFinite || line.price < 0) throw ArgumentError('Item price cannot be negative');
+      if (!line.total.isFinite) throw ArgumentError('Invalid item total');
+      if (line.serving && !line.product.hasServing) throw ArgumentError('Serving is not configured for ${line.product.name}');
+      if (line.product.isCombo && line.product.parts.isEmpty) throw ArgumentError('Combo ${line.product.name} has no components');
+    }
     final subtotal = lines.fold<double>(0, (a, l) => a + l.total);
+    if (!subtotal.isFinite || discount > subtotal + 0.0001) throw ArgumentError('Discount cannot exceed the bill subtotal');
     final total = (subtotal - discount).clamp(0, double.infinity).toDouble();
+    if (paid > total + 0.0001) throw ArgumentError('Paid amount cannot exceed the bill total');
     // Walk-in (bina member) par udhaar nahi: poori raqam.
-    final paidNow = memberId == null ? total : paid.clamp(0, total).toDouble();
+    final paidNow = memberId == null ? total : paid;
     final saleId = GymDb.newId();
     final today = Fmt.todayYmd();
     final receipt = await nextReceipt();
@@ -328,7 +353,8 @@ class ShopRepo {
           'qty': l.qty,
           'unit': l.unitLabel,
           'price': l.price,
-          'cost': l.costWith(byId),
+          'cost': 0.0,
+          'uncosted_qty': 0.0,
           'total': l.total,
         }
       ));
@@ -340,7 +366,72 @@ class ShopRepo {
         }
       }
     }
-    await _db.insertAll(rows);
+    // Stock availability is checked inside the SAME SQLite transaction as the bill.
+    // Aggregate repeated cart lines / combo components to prevent overselling.
+    final requiredStock = <String, double>{};
+    for (final line in lines) {
+      if (line.product.tracksStock) {
+        requiredStock.update(line.product.id, (v) => v + line.stockUnits, ifAbsent: () => line.stockUnits);
+      } else if (line.product.isCombo) {
+        for (final part in line.product.parts) {
+          final q = part.qty * line.qty;
+          requiredStock.update(part.productId, (v) => v + q, ifAbsent: () => q);
+        }
+      }
+    }
+    await _db.atomic((tx) async {
+      for (final entry in requiredStock.entries) {
+        final product = await tx.rows('SELECT id, active FROM products WHERE id = ? AND deleted = 0', [entry.key]);
+        if (product.isEmpty) throw ArgumentError('A product in this bill no longer exists');
+        if ((product.first['active'] as num? ?? 1).toInt() == 0) throw ArgumentError('A product in this bill is inactive');
+        final available = await tx.sum(
+          'SELECT COALESCE(SUM(qty), 0) FROM stock_moves WHERE product_id = ? AND deleted = 0',
+          [entry.key],
+        );
+        if (entry.value > available + 0.0001) {
+          final name = byId[entry.key]?.name ?? entry.key;
+          throw ArgumentError('Insufficient stock for $name. Available: ${_q(available)}');
+        }
+      }
+      // Rebuild each product's remaining purchase layers from the stock ledger,
+      // then consume them in cart order. Sale item COGS is persisted as a snapshot.
+      final fifoByProduct = <String, FifoInventory>{};
+      for (final productId in requiredStock.keys) {
+        final productRows = await tx.rows('SELECT cost FROM products WHERE id = ? AND deleted = 0', [productId]);
+        final fallbackCost = productRows.isEmpty ? 0.0 : mDbl(productRows.first, 'cost');
+        final moves = await tx.rows(
+          'SELECT id, qty, kind, date, cost, created_at FROM stock_moves WHERE product_id = ? AND deleted = 0 ORDER BY date, created_at, id',
+          [productId],
+        );
+        fifoByProduct[productId] = FifoInventory.fromMovements(moves, fallbackAdjustmentCost: fallbackCost);
+      }
+      var saleLineIndex = 0;
+      for (final (table, values) in rows) {
+        if (table != 'sale_items') continue;
+        final line = lines[saleLineIndex++];
+        var lineCost = 0.0;
+        var uncostedQty = 0.0;
+        if (line.product.tracksStock) {
+          final result = fifoByProduct[line.product.id]!.consume(line.stockUnits);
+          lineCost += result.cost;
+          uncostedQty += result.uncostedQty;
+        } else if (line.product.isCombo) {
+          for (final part in line.product.parts) {
+            final inventory = fifoByProduct[part.productId];
+            if (inventory != null) {
+              final result = inventory.consume(part.qty * line.qty);
+              lineCost += result.cost;
+              uncostedQty += result.uncostedQty;
+            }
+          }
+        }
+        values['cost'] = lineCost;
+        values['uncosted_qty'] = uncostedQty;
+      }
+      for (final (table, values) in rows) {
+        await tx.insert(table, values);
+      }
+    });
     final s = await sale(saleId);
     await Audit.log('sale', entity: 'sales', entityId: saleId,
         summary: '${s!.receiptNo} · ${lines.length} item(s)${s.total - s.paid > 0.5 ? ' · credit ${Fmt.money(s.total - s.paid)}' : ''}',
@@ -348,13 +439,13 @@ class ShopRepo {
     return s;
   }
 
-  static Map<String, Object?> _move(String productId, double qty, String kind, String ref, String date) => {
+  static Map<String, Object?> _move(String productId, double qty, String kind, String ref, String date, {double cost = 0}) => {
         'product_id': productId,
         'qty': qty,
         'kind': kind,
         'ref_id': ref,
         'date': date,
-        'cost': 0,
+        'cost': cost,
         'expiry': null,
         'supplier': '',
         'note': '',
@@ -394,8 +485,32 @@ class ShopRepo {
       "SELECT * FROM stock_moves WHERE ref_id = ? AND kind IN ('sale', 'return') AND deleted = 0",
       [s.id],
     );
+    final saleItems = await items(s.id);
+    final productMap = {for (final p in await products()) p.id: p};
+    final costByProduct = <String, (double, double)>{}; // total cost, base stock units
+    for (final item in saleItems) {
+      final product = productMap[item.productId];
+      var baseQty = item.qty;
+      if (product != null && item.unit == product.servingName && product.servingsPerUnit > 0) {
+        baseQty = item.qty / product.servingsPerUnit;
+      }
+      if (baseQty > 0) {
+        final prior = costByProduct[item.productId] ?? (0.0, 0.0);
+        costByProduct[item.productId] = (prior.$1 + item.cost, prior.$2 + baseQty);
+      }
+    }
+    double restoreCost(Map<String, Object?> move) {
+      final recorded = mDbl(move, 'cost');
+      if (recorded > 0) return recorded;
+      final productId = mStr(move, 'product_id');
+      final totals = costByProduct[productId];
+      if (totals != null && totals.$2 > 0) return totals.$1 / totals.$2;
+      return productMap[productId]?.cost ?? 0;
+    }
     final rows = <(String, Map<String, Object?>)>[
-      for (final m in moves) ('stock_moves', _move(mStr(m, 'product_id'), -mDbl(m, 'qty'), 'void', s.id, Fmt.todayYmd())),
+      for (final m in moves)
+        ('stock_moves', _move(mStr(m, 'product_id'), -mDbl(m, 'qty'), 'void', s.id,
+            Fmt.todayYmd(), cost: restoreCost(m))),
     ];
     if (rows.isNotEmpty) await _db.insertAll(rows);
     await _db.update('sales', s.id, {'status': 'void'});
@@ -460,7 +575,7 @@ class ShopRepo {
       if (restock && p != null) {
         if (p.tracksStock) {
           final serving = it.unit != 'pc' && it.unit == p.servingName && p.servingsPerUnit > 0;
-          rows.add(('stock_moves', _move(p.id, serving ? q / p.servingsPerUnit : q, 'return', retId, today)));
+          rows.add(('stock_moves', _move(p.id, serving ? q / p.servingsPerUnit : q, 'return', retId, today, cost: serving ? unitCost * p.servingsPerUnit : unitCost)));
         } else if (p.isCombo) {
           for (final part in p.parts) {
             rows.add(('stock_moves', _move(part.productId, part.qty * q, 'return', retId, today)));
@@ -513,6 +628,13 @@ class ShopRepo {
         summary: '${s.receiptNo} → ${r!.receiptNo}${restock ? '' : ' (damaged)'}${reason.isEmpty ? '' : ' · $reason'}', amount: value);
     return r;
   }
+
+  /// Quantity sold from stock movements that had no reliable FIFO cost layer.
+  static Future<double> uncostedSalesQty(String fromYmd, String toYmd) => _db.sum(
+        'SELECT COALESCE(SUM(si.uncosted_qty), 0) FROM sale_items si JOIN sales s ON s.id = si.sale_id '
+        "WHERE si.deleted = 0 AND s.deleted = 0 AND s.status != 'void' AND s.date >= ? AND s.date <= ?",
+        [fromYmd, toYmd],
+      );
 
   static Future<ShopStats> stats(String fromYmd, String toYmd) async {
     const live = "s.deleted = 0 AND s.status != 'void' AND s.date >= ? AND s.date <= ?";

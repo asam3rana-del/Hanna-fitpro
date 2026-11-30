@@ -26,15 +26,31 @@ class BackupService {
     return '${n.year}${two(n.month)}${two(n.day)}-${two(n.hour)}${two(n.minute)}';
   }
 
-  /// DB ki taaza copy (WAL ka data bhi file mein aa jaye).
+  /// SQLite-consistent snapshot. VACUUM INTO reads a single consistent database
+  /// image, including committed WAL content, without racing a live file copy.
   static Future<File> _snapshot(String targetPath) async {
     final db = await GymDb.instance.database;
+    final out = File(targetPath);
+    await out.parent.create(recursive: true);
+    // SQLite VACUUM INTO refuses to overwrite an existing destination.
+    if (await out.exists()) await out.delete();
     try {
-      await db.rawQuery('PRAGMA wal_checkpoint(FULL)');
-    } catch (_) {}
-    final src = File(await GymDb.instance.path);
-    final out = await src.copy(targetPath);
-    // Copy sahi bani? (adhoori / kharab backup ka pata baad mein restore par chalna bura hai)
+      await db.execute('VACUUM INTO ?', [targetPath]);
+    } catch (e) {
+      // Purane Android (SQLite 3.27 se pehle) par VACUUM INTO nahi hota. Wahan pehle WAL ko file mein likho
+      // (checkpoint TRUNCATE), phir copy — aur neeche integrity check copy ko jaanchta hai.
+      try {
+        if (await out.exists()) await out.delete();
+      } catch (_) {}
+      try {
+        final r = await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+        final busy = r.isEmpty ? 0 : ((r.first.values.first as num?)?.toInt() ?? 0);
+        if (busy != 0) throw StateError('database busy');
+        await File(await GymDb.instance.path).copy(targetPath);
+      } catch (e2) {
+        throw StateError('Could not create a consistent SQLite backup: $e / $e2');
+      }
+    }
     final problem = await checkBackupFile(out);
     if (problem != null) {
       try {

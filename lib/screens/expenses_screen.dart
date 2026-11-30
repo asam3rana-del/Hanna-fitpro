@@ -112,12 +112,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> with AutoRefresh {
                 paidTo: paidTo.text.trim(),
                 method: method,
               );
-              if (e == null) {
-                await ExpenseRepo.create(x);
-              } else {
-                await ExpenseRepo.save(x);
+              try {
+                if (e == null) {
+                  await ExpenseRepo.create(x);
+                } else {
+                  await ExpenseRepo.save(x);
+                }
+                if (ctx.mounted) Navigator.pop(ctx);
+              } catch (err) {
+                if (ctx.mounted) toast(ctx, err is ArgumentError ? '${err.message}' : '$err');
               }
-              if (ctx.mounted) Navigator.pop(ctx);
             },
           ),
           if (e != null) ...[

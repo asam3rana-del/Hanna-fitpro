@@ -5,6 +5,9 @@ import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
+import '../services/perm.dart';
+import '../services/session.dart';
+
 /// Hanna Fitness ki local SQLite database.
 ///
 /// Har sync hone wali table ke 4 sync columns hain:
@@ -17,7 +20,7 @@ class GymDb {
   static final GymDb instance = GymDb._();
 
   static const fileName = 'hanna_fitness.db';
-  static const schemaVersion = 7; // 2 = counter / shop, 3 = enquiries + member plans, 4 = refunds + audit log, 5 = returns + cash book, 6 = suppliers
+  static const schemaVersion = 9; // v9 = owner-approved opening-balance import ledger
 
   /// Cloud ke saath sync hone wali tables (is tarteeb mein push / pull).
   static const syncTables = <String>[
@@ -41,6 +44,7 @@ class GymDb {
     'cash_book',
     'suppliers',
     'supplier_payments',
+    'opening_balances',
   ];
 
   /// Har likhne par barhta hai — screens isay sun kar refresh hoti hain.
@@ -85,6 +89,8 @@ class GymDb {
         await _addColumn(db, 'stock_moves', 'method', 'TEXT');
         // v7: biometric machine par member ka User ID (khali = member code ka number, GM-0012 -> 12).
         await _addColumn(db, 'members', 'bio_id', 'TEXT');
+        // v8: quantity of sale stock whose FIFO layer had no reliable unit cost.
+        await _addColumn(db, 'sale_items', 'uncosted_qty', 'REAL NOT NULL DEFAULT 0');
         await createSchema(db);
       },
     );
@@ -175,7 +181,7 @@ class GymDb {
           'status TEXT NOT NULL DEFAULT \'done\', kind TEXT NOT NULL DEFAULT \'sale\', ref_id TEXT, $_sync)',
       'CREATE TABLE IF NOT EXISTS sale_items (id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, product_id TEXT, name TEXT, '
           'qty REAL NOT NULL DEFAULT 0, unit TEXT, price REAL NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0, '
-          'total REAL NOT NULL DEFAULT 0, ref_id TEXT, $_sync)',
+          'total REAL NOT NULL DEFAULT 0, ref_id TEXT, uncosted_qty REAL NOT NULL DEFAULT 0, $_sync)',
       // ---- Enquiries (leads) + member workout / diet plans (v3) ----
       'CREATE TABLE IF NOT EXISTS enquiries (id TEXT PRIMARY KEY, name TEXT NOT NULL, phone TEXT, gender TEXT, '
           'interest TEXT, source TEXT, note TEXT, follow_up TEXT, status TEXT NOT NULL DEFAULT \'new\', member_id TEXT, $_sync)',
@@ -194,6 +200,11 @@ class GymDb {
           'active INTEGER NOT NULL DEFAULT 1, $_sync)',
       'CREATE TABLE IF NOT EXISTS supplier_payments (id TEXT PRIMARY KEY, supplier_id TEXT NOT NULL, date TEXT NOT NULL, '
           'amount REAL NOT NULL DEFAULT 0, method TEXT, note TEXT, by_user TEXT, $_sync)',
+      'CREATE TABLE IF NOT EXISTS opening_balances (id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, line_key TEXT NOT NULL, '
+          'entity_type TEXT NOT NULL, entity_id TEXT, date TEXT NOT NULL, amount REAL NOT NULL DEFAULT 0, '
+          'qty REAL NOT NULL DEFAULT 0, unit_cost REAL NOT NULL DEFAULT 0, method TEXT, note TEXT, $_sync)',
+      'CREATE UNIQUE INDEX IF NOT EXISTS ux_opening_batch_line ON opening_balances(batch_id, line_key)',
+      'CREATE INDEX IF NOT EXISTS ix_opening_entity_date ON opening_balances(entity_type, entity_id, date)',
       'CREATE INDEX IF NOT EXISTS ix_moves_supplier ON stock_moves(supplier_id)',
       'CREATE INDEX IF NOT EXISTS ix_spay_supplier ON supplier_payments(supplier_id, date)',
       'CREATE INDEX IF NOT EXISTS ix_sales_ref ON sales(ref_id)',
@@ -241,8 +252,22 @@ class GymDb {
     if (local) onLocalWrite?.call();
   }
 
+  /// First-run setup is allowed only while the database has no account yet.
+  /// After the first account exists, all writes require an authenticated role.
+  Future<void> _authorizeWrite(String table, String operation, Map<String, Object?> values) async {
+    if (!Session.isLoggedIn) {
+      final db = await database;
+      final count = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM users WHERE deleted = 0')) ?? 0;
+      final bootstrapTable = table == 'settings' || table == 'plans' || table == 'users';
+      final bootstrapAdmin = table != 'users' || (values['role'] ?? '') == 'admin';
+      if (count == 0 && bootstrapTable && bootstrapAdmin) return;
+    }
+    Perm.authorizeWrite(table, operation, values);
+  }
+
   /// Nayi row. [values] mein `id` ho to wahi (warna naya UUID). Wapas: id.
   Future<String> insert(String table, Map<String, Object?> values) async {
+    await _authorizeWrite(table, 'insert', values);
     final db = await database;
     final now = nowMs();
     final row = Map<String, Object?>.from(values);
@@ -260,6 +285,9 @@ class GymDb {
 
   /// Kai nayi rows EK transaction mein (sale + items + stock: ya sab save, ya kuch nahi). Wapas: ids.
   Future<List<String>> insertAll(List<(String, Map<String, Object?>)> rows) async {
+    for (final (table, values) in rows) {
+      await _authorizeWrite(table, 'insert', values);
+    }
     final db = await database;
     final now = nowMs();
     final ids = <String>[];
@@ -293,6 +321,7 @@ class GymDb {
 
   /// Maujooda row ke kuch fields badlo.
   Future<void> update(String table, String id, Map<String, Object?> values) async {
+    await _authorizeWrite(table, 'update', values);
     final db = await database;
     final row = Map<String, Object?>.from(values)
       ..remove('id')
@@ -369,6 +398,7 @@ class GymTx {
   final Transaction txn;
 
   Future<String> insert(String table, Map<String, Object?> values) async {
+    Perm.authorizeWrite(table, 'insert', values);
     final now = GymDb.nowMs();
     final row = Map<String, Object?>.from(values);
     final given = row['id'];
@@ -383,6 +413,7 @@ class GymTx {
   }
 
   Future<void> update(String table, String id, Map<String, Object?> values) async {
+    Perm.authorizeWrite(table, 'update', values);
     final row = Map<String, Object?>.from(values)
       ..remove('id')
       ..remove('created_at');
