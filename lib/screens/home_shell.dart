@@ -28,10 +28,8 @@ import 'reports_screen.dart';
 import 'settings_screen.dart';
 import 'shop_sales_screen.dart';
 import 'shop_screen.dart';
-import 'suppliers_screen.dart';
 import 'products_screen.dart';
 import 'trainers_screen.dart';
-import 'users_screen.dart';
 
 /// Main dhancha: phone par neeche tabs, PC / tablet par baayen taraf sidebar.
 class HomeShell extends StatefulWidget {
@@ -278,17 +276,11 @@ class MoreScreen extends StatelessWidget {
           pal.blue, pal.blueSoft, () => push(context, const EnquiriesScreen())),
       (Icons.notifications_active_outlined, Loc.t('Reminders', 'یاد دہانی'), Loc.t('Expiring · dues · birthdays · absent', 'ختم · بقایا · سالگرہ · غیر حاضر'),
           pal.amber, pal.amberSoft, () => push(context, const RemindersScreen())),
-      (Icons.storefront_outlined, Loc.t('Counter Sale', 'کاؤنٹر سیل'), Loc.t('Sell protein, drinks, accessories', 'پروٹین، ڈرنکس، ایکسیسریز بیچیں'),
-          pal.blue, pal.blueSoft, () => HomeShell.tab.value = 3),
-      if (Session.canManage)
-        (Icons.local_shipping_outlined, Loc.t('Purchase (Stock In)', 'خرید (مال آیا)'), Loc.t('New stock from supplier', 'سپلائر سے نیا مال'),
-            pal.green, pal.greenSoft, () => showPurchasePicker(context)),
-      if (Session.canManage)
-        (Icons.handshake_outlined, Loc.t('Suppliers', 'سپلائرز'), Loc.t('Credit purchases & payments', 'ادھار خرید اور ادائیگیاں'),
-            pal.red, pal.redSoft, () => push(context, const SuppliersScreen())),
       (Icons.inventory_2_outlined, Loc.t('Products & Stock', 'پروڈکٹس اور اسٹاک'), Loc.t('Purchase, expiry, low stock', 'خرید، ایکسپائری، کم اسٹاک'),
           pal.green, pal.greenSoft, () => push(context, const ProductsScreen())),
-      (Icons.receipt_long_outlined, Loc.t('Counter Sales', 'کاؤنٹر سیل'), Loc.t('Bills, profit, best sellers', 'بل، منافع، زیادہ بکنے والی'),
+      // Manager/owner ke liye yeh Accounts → Sales & Sale Returns mein hai.
+      if (!Session.canManage)
+      (Icons.receipt_long_outlined, Loc.t('Counter Bills', 'کاؤنٹر بل'), Loc.t('Bills, profit, best sellers', 'بل، منافع، زیادہ بکنے والی'),
           pal.gold, pal.goldSoft, () => push(context, const ShopSalesScreen())),
       (Icons.workspace_premium_outlined, Loc.t('Plans & Packages', 'پلان اور پیکج'), Loc.t('Monthly, yearly, PT…', 'ماہانہ، سالانہ، PT…'),
           pal.gold, pal.goldSoft, () => push(context, const PlansScreen())),
@@ -299,14 +291,11 @@ class MoreScreen extends StatelessWidget {
             pal.red, pal.redSoft, () => push(context, const ExpensesScreen())),
       if (Session.canManage)
         (Icons.account_balance_wallet_outlined, Loc.t('Accounts', 'حساب کتاب'),
-            Loc.t('Daily summary · P&L · balance sheet · returns', 'روزانہ خلاصہ · نفع نقصان · بیلنس شیٹ · ریٹرن'),
+            Loc.t('Summary · P&L · sales · purchases · suppliers', 'خلاصہ · نفع نقصان · سیل · خرید · سپلائرز'),
             pal.gold, pal.goldSoft, () => push(context, const AccountsScreen())),
       if (Session.canManage)
         (Icons.insights_outlined, Loc.t('Reports', 'رپورٹس'), Loc.t('Revenue, profit, trends', 'آمدنی، منافع، رجحان'),
             pal.green, pal.greenSoft, () => push(context, const ReportsScreen())),
-      if (Session.isAdmin)
-        (Icons.manage_accounts_outlined, Loc.t('Staff Logins', 'اسٹاف لاگ اِن'), Loc.t('Users & roles', 'یوزرز اور رولز'),
-            pal.blue, pal.blueSoft, () => push(context, const UsersScreen())),
       if (Session.canManage)
         (Icons.fingerprint, Loc.t('Biometric Machine', 'بایومیٹرک مشین'), Loc.t('ZKTeco attendance (Wi-Fi / USB)', 'ZKTeco حاضری (وائی فائی / USB)'),
             pal.purple, pal.purpleSoft, () => push(context, const BiometricScreen())),

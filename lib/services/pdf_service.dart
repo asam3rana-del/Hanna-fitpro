@@ -4,6 +4,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
+import '../app_info.dart';
 import '../db/user_repository.dart';
 import '../models/models.dart';
 import '../models/shop_models.dart';
@@ -90,7 +91,7 @@ class PdfService {
           pw.SizedBox(height: 8),
           pw.Center(child: _t(GymSettings.receiptNote, size: 7.5, color: _muted, align: pw.TextAlign.center)),
           pw.SizedBox(height: 6),
-          pw.Center(child: _t('Powered by Hanna Solutions', size: 6.5, color: _muted)),
+          pw.Center(child: _t('Powered by ${AppInfo.business} · ${AppInfo.supportPhone}', size: 6.5, color: _muted)),
         ]);
 
     // Pehla pass: Urdu text jama karo, tasveerein banao, phir asal PDF.
@@ -158,7 +159,7 @@ class PdfService {
             ]),
           pw.SizedBox(height: 8),
           if (sale.byUser.isNotEmpty) pw.Center(child: _t('Served by ${sale.byUser}', size: 7.5, color: _muted)),
-          pw.Center(child: _t('Thank you!  Powered by Hanna Solutions', size: 6.5, color: _muted)),
+          pw.Center(child: _t('Thank you!  Powered by ${AppInfo.business} · ${AppInfo.supportPhone}', size: 6.5, color: _muted)),
         ]);
 
     body();
